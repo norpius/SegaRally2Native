@@ -44,7 +44,7 @@ public:
     void open_splash();
     bool splash() const { return screen_ == Screen::Splash; }
     // The menu is over the frozen game (pause and its settings)
-    bool photo_offered = true;   // PHOTO MODE in the pause (not in a versus)
+    bool photo_offered = true;   // PHOTO MODE in the pause: a race is on (not in a versus)
     bool over_game() const { return screen_ == Screen::Pause || (screen_ == Screen::Options && options_from_pause_); }
     // The pause settings stand on the game blurred on the GPU (ui_overlay): a
     // lighter shade then, as OPTIONS over the blurred backdrop. App sets it

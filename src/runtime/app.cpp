@@ -518,7 +518,13 @@ static void photo_reset_camera() {
     g_cam_x = g_cam_y = g_cam_z = g_cam_yaw = g_cam_pitch = 0;
     g_cam_moved = false;
 }
+// Only in a race (the countdown included): not on the selects, the screens after it or the attract
+static bool photo_allowed() {
+    return !g_in_attract && !g_boot_skip && rd32(game_ram::SEQUENCE) == 1 && rd32(game_ram::PHASE) == 1 &&
+           rd32(game_ram::SELECT_STEP) == 17;
+}
 static void photo_enter() {
+    if (!photo_allowed()) return;
     photo_reset_camera();
     g_photo_on = g_photo_hide_hud = g_hud_dirty = true;
     g_menu_open = g_hold = true;
@@ -1304,7 +1310,7 @@ int main(int argc, char** argv) {
         else if (getenv("LW_MENU_KEYS") || getenv("LW_MENU_SHOT") || getenv("SR2_RESTARTED")) frontend.open(Frontend::Screen::Main);
         else frontend.open_splash();
         g_menu_open = !g_opt.arcade && !g_opt.player;
-        frontend.photo_offered = !g_opt.player;
+        frontend.photo_offered = false;
         presenter.input_hook = [&](UINT msg, WPARAM wp, LPARAM lp) -> bool {
             // A test run in the background (LW_BACKGROUND): the menus only take the scripted keys
             // (LW_MENU_KEYS...), not the wheel or the pointer of someone working over the window
@@ -1962,6 +1968,10 @@ int main(int argc, char** argv) {
                 frontend.client_w = c.right, frontend.client_h = c.bottom;
                 frontend.desktop_w = m.right - m.left, frontend.desktop_h = m.bottom - m.top;
                 frontend.refresh_hz = hz;
+                frontend.invalidate();
+            }
+            if (const bool offer = !g_opt.player && photo_allowed(); frontend.photo_offered != offer) {   // (the pause's entry)
+                frontend.photo_offered = offer;
                 frontend.invalidate();
             }
             if (frontend.sync_locked != sync_locked) {   // (SYNC TO MONITOR's hint)
