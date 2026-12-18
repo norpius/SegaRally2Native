@@ -72,6 +72,7 @@ public:
     void upload_texture_rows(const std::vector<uint16_t>& rows, int y0, int y1);
     // Texture pack images, uploaded with a full mip chain into their slots
     void add_replacements(const std::vector<RgbaImage>& images);
+    void pc_prepare();   // between frames: the imported track's scenery (pc_scene.cpp)
     // 2D replacement pictures (those on screen are listed in the text cells,
     // see text_hd.h) and the fade offset applied to them
     void add_overlays(const std::vector<RgbaImage>& images);
@@ -196,10 +197,43 @@ private:
         float ease = 0;                        // > 0: colour moves this fraction towards the output
         bool depth_only = false;               // no colour writes
         bool stencil = false;                  // the depth image has a stencil (the 3D pass)
+        bool pc_vertex = false;                // SR2_PC_SCENE vertices: pos, uv, rgba
+        int constant0 = -1;                    // the fragment shader's constant_id 0 (pc.frag's SKY), if set
         bool once = false;                     // blended once at each pixel: only where the stencil
                                                // is still clear, and it is marked (the cars' patch, blob_)
     };
     VkPipeline make_pipeline(const PipelineDesc& d);
+    // SR2_PC_SCENE (pc_scene.cpp)
+    struct PcBatch { uint32_t texture = 0, first = 0, count = 0, sky = 0; };
+    VkPipeline pc_sky_ = VK_NULL_HANDLE;
+    float pc_haze_[4] = {};
+    bool pc_load(const char* path);
+    void pc_free();
+    std::vector<Image> pc_images_;
+    int pc_loaded_ = -1, pc_tried_ = -1;
+    void pc_draw(VkCommandBuffer cmd, const R3DViewport& v, const float* proj, const float* proj_before, float t, float before);
+    VkSampler pc_sampler_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout pc_set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool pc_pool_ = VK_NULL_HANDLE;
+    VkPipelineLayout pc_layout_ = VK_NULL_HANDLE;
+    VkPipeline pc_pipeline_ = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> pc_sets_;
+    std::vector<PcBatch> pc_batches_;
+    Buffer pc_vertices_;
+    Buffer pc_marks_;                          // the tyre marks (g_pc_marks), drawn with the sky's blending
+    VkDescriptorSet pc_mark_set_ = VK_NULL_HANDLE;
+    uint32_t pc_marks_seen_ = 0, pc_marks_count_ = 0;
+    // the track's helicopter (tracks/<name>/actors.bin, sr2pc_stage/attori.py): a flight along the road, started
+    // when the camera comes near its beginning; the model's parts are moved on the CPU each frame
+    struct PcActorVertex { float pos[3], uv[2]; uint32_t color; };
+    std::vector<PcActorVertex> pc_heli_[3];    // body, main rotor, tail rotor (model space)
+    std::vector<float> pc_heli_path_;          // per frame: x y z yaw pitch roll
+    float pc_heli_hub_[3] = {}, pc_heli_tailpos_[3] = {}, pc_heli_fps_ = 60.0f;
+    uint32_t pc_heli_tex_ = 0, pc_heli_flip_ = 0, pc_heli_meet_ = 0;   // meet: the frame of the flight nearest the road
+    Buffer pc_heli_buf_;
+    double pc_heli_start_ = -1.0;              // steady-clock seconds when the flight began, -1 not flying
+    bool pc_heli_armed_ = true;                // the camera went far from the start since the last flight
+    void pc_load_actors(const std::string& path);
     void bind_scene_image(VkImageView view, VkImageView alpha);
     void update_atmosphere(const ScreenLayout& lay, uint32_t target_w, uint32_t target_h);
     bool back_layer_extended() const;
@@ -207,6 +241,18 @@ private:
     void upload_slot(VkDescriptorSet set, uint32_t binding, VkSampler sampler, uint32_t slot, int w, int h,
                      const std::vector<uint8_t>& rgba,
                      bool replace = false);   // replace: the slot's previous picture is freed
+    // upload_slot's steps, and a batch of pictures in one GPU submission (r3d_renderer.cpp)
+    struct SlotUpload {
+        Image img;
+        Buffer staging;
+        uint32_t mips = 1;
+    };
+    bool begin_slot(int w, int h, const std::vector<uint8_t>& rgba, SlotUpload& u);
+    void record_slot(VkCommandBuffer cmd, SlotUpload& u);
+    void finish_slot(VkDescriptorSet set, uint32_t binding, VkSampler sampler, uint32_t slot, SlotUpload& u,
+                     bool replace, bool idle);
+    void upload_slots(VkDescriptorSet set, uint32_t binding, VkSampler sampler, const std::vector<RgbaImage>& images,
+                      bool replace);
 
     // record(), pass by pass. Frame: what they all need; ComposePush: the
     // push constants of compose.frag (both defined in r3d_renderer.cpp)

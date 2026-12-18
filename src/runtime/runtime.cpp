@@ -29,6 +29,7 @@
 #include "fns.h"
 #include "game_hooks.h"
 #include "game_ram.h"
+#include "../video/pc_track.h"
 #include "runtime.h"
 #include "drive_board.h"
 #include "ffb_model.h"
@@ -359,7 +360,12 @@ std::string g_backup_path;          // empty: not kept (test runs, --replay)
 std::atomic<bool> g_backup_dirty{false};
 uint64_t g_backup_last_write = 0, g_backup_first_write = 0;   // frames, game thread
 
+// An imported PC track is raced as DESERT: meanwhile the file is left as it is, and afterwards the board's memory too
+// (backup_ram_hold, pc_track.cpp: the track keeps its records in a file of its own)
+std::vector<uint8_t> g_backup_held;
+
 void backup_ram_write() {
+    if (!g_backup_held.empty()) return;
     g_backup_dirty = false;
     std::string data(BACKUP_SIZE, '\0');
     for (uint32_t off = 0; off < BACKUP_SIZE; off += 0x10000) {
@@ -384,6 +390,22 @@ void backup_ram_wrote(uint32_t a) {
 }
 
 }  // namespace (backup_ram_load and backup_ram_save are called from app.cpp)
+
+bool backup_ram_kept() { return !g_backup_path.empty(); }
+
+void backup_ram_hold(bool on) {
+    if (on == !g_backup_held.empty()) return;
+    if (on) {
+        if (g_backup_dirty && !g_backup_path.empty()) backup_ram_write();
+        std::vector<uint8_t> copy(BACKUP_SIZE, 0);
+        for (uint32_t off = 0; off < BACKUP_SIZE; off += 0x10000) memcpy(&copy[off], dev_ptr(BACKUP_BASE + off), 0x10000);
+        g_backup_held = std::move(copy);
+    } else {
+        for (uint32_t off = 0; off < BACKUP_SIZE; off += 0x10000) memcpy(dev_ptr(BACKUP_BASE + off), &g_backup_held[off], 0x10000);
+        g_backup_held.clear();
+        g_backup_dirty = false;
+    }
+}
 
 void backup_ram_load(const std::string& path) {
     g_backup_path = path;
@@ -1233,7 +1255,8 @@ static bool debug_jump_frame(uint64_t from) {
     stats_game_cheated();   // a race jumped to: no records
     int choice = g_debug_jump;
     const bool forest = (choice & 0xF) == DEBUG_FOREST && sr2_cards() > DEBUG_FOREST;
-    uint32_t course = forest ? DEBUG_FOREST : uint32_t(choice & 0xF) & 3, car = uint32_t(choice >> 4 & 0xF) & 7,
+    const int card = choice & 0xF;   // 4 on: the extra cards (FOREST, the PC tracks)
+    uint32_t course = card >= 4 && card < sr2_cards() ? uint32_t(card) : uint32_t(card) & 3, car = uint32_t(choice >> 4 & 0xF) & 7,
              gears = uint32_t(choice >> 8 & 1);
     Inputs& p = g_inputs;
     int32_t step = int32_t(rd32(SELECT_STEP));
@@ -1296,6 +1319,7 @@ static void clear_text_layers() {
 static bool arcade_entry_frame() {
     static uint64_t from = 0, select_at = 0, settle = 0;
     static bool start_pressed = false;   // the start step reads 4 from the last game until START goes in again
+    static bool jumped = false;   // DEBUG's race was chosen: shown from its START picture on
     Inputs& in = g_inputs;
     std::atomic<bool>&coin = in.coin[0], &start = in.start[0];
     in.accel = in.brake = 0;
@@ -1350,8 +1374,12 @@ static bool arcade_entry_frame() {
     if (g_debug_jump >= 0) {   // DEBUG: on through the selects to the race, then its first frames drawn
         if (!debug_jump_frame(select_at)) return false;
         select_at = g_frame;
+        jumped = true;
     }
-    if (g_frame - select_at < 45) return false;   // its first frames drawn (it fades in)
+    // its first frames drawn (it fades in); after DEBUG's choices longer, past the last of the car select (the car in the
+    // dark, fading out) to the course's START picture
+    if (g_frame - select_at < (jumped ? 90u : 45u)) return false;
+    jumped = false;
     g_arcade_entry = 0;
     settle = 0;
     return true;
@@ -1507,6 +1535,7 @@ void rt_event(Ctx& c) {
                 fflush(stdout);
             }
             g_auto.apply(g_frame);
+            pc_track_frame();
             {   // The rivals' detail. The game sorts the cars in view by their size on
                 // screen (fn_00015FA4: 0x225960 + 0xF0 the cars, + 0x110 the sizes) and
                 // draws them (fn_00013B90) with the first of four models whose size
@@ -1524,6 +1553,15 @@ void rt_event(Ctx& c) {
                     return f >= 1.0f ? f : 1.0f;
                 }();
                 static const uint32_t sizes[4] = {0x3DB851EB, 0x3C9374BD, 0x3BB0F27C, 0x3B30F27C}, counts[4] = {2, 3, 4, 5};
+                {   // The replay of a PC track (fixed cameras, far from the car): always the full model, never the plain box
+                    // (whose body disappears at a distance); the game's values again for the race
+                    const uint32_t tiny = 0x38D1B717;   // 0.0001
+                    if (pc_track_replay()) {
+                        for (int i = 0; i < 4; i++) wr32(0xEB538 + 4 * uint32_t(i), tiny), wr32(0xEB514 + 4 * uint32_t(i), counts[3]);
+                    } else if (rd32(0xEB538) == tiny) {
+                        for (int i = 0; i < 4; i++) wr32(0xEB538 + 4 * uint32_t(i), sizes[i]), wr32(0xEB514 + 4 * uint32_t(i), counts[i]);
+                    }
+                }
                 if (far_cars > 1.0f && rd32(0xEB538) == sizes[0] && rd32(0xEB53C) == sizes[1] && rd32(0xEB514) == counts[0] &&
                     rd32(0xEB520) == counts[3]) {
                     for (int i = 0; i < 4; i++) {
@@ -1668,7 +1706,8 @@ void rt_event(Ctx& c) {
             telemetry_frame(g_opt.telemetry, g_opt.telemetry_format, g_opt.telemetry_port);
             // The course of the race being run (round = course id + 6 x kind: championship,
             // practice, attract; docs/game_ram.md): 5 is SWEDISH, the Snowy course
-            r3d_set_sr2_snowy(int32_t(rd32(G_ROUND)) % 6 == 5);
+            r3d_set_sr2_snowy(int32_t(rd32(G_ROUND)) % 6 == 5 || pc_track_snowy());
+            r3d_set_sr2_snow_tint(pc_track_snowy(), pc_track_plume());   // (the game still tints its dust with DESERT's ground)
             video_snapshot();
             bool boot_done = g_arcade_entry ? arcade_entry_frame()
                              : g_versus_entry ? versus_entry_frame()

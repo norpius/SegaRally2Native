@@ -1,4 +1,5 @@
 #include "r3d_dust.h"
+#include "pc_track.h"
 
 #include <algorithm>
 #include <atomic>
@@ -183,6 +184,9 @@ V3 dust_color(V3 tint) {
 // cloud read wrong on it. The tint alone does not tell: Riviera's pale gravel
 // is the same bluish white (0.82 0.88 0.94)
 std::atomic<bool> g_snowy{false};
+std::atomic<bool> g_snow_tint{false};
+std::atomic<float> g_snow_size{0.0f};
+std::atomic<bool> g_tarmac{false};
 bool is_snow(V3 c) {
     float luma = 0.3f * c.x + 0.59f * c.y + 0.11f * c.z;
     return g_snowy && luma > 0.4f && c.z >= c.x - 0.02f;
@@ -503,10 +507,126 @@ void draw(const Frame& f, const Frame& before, std::vector<R3DVertex>& out) {
 
 void r3d_set_sr2_dust(bool enhanced) { g_enhanced = enhanced; }
 void r3d_set_sr2_snowy(bool snowy) { g_snowy = snowy; }
+void r3d_set_sr2_snow_tint(bool on, float size) { g_snow_tint = on, g_snow_size = size; }
+void r3d_set_sr2_tarmac(bool on) { g_tarmac = on; }
+
+// The game's fans of dust made SNOWY's (snowy_fan), or on
+// tarmac MOUNTAIN's tyre smoke; the earth sprites flying with them hidden. Before anything reads their colour,
+// so DUST: ORIGINAL shows them white and ENHANCED raises snow from them
+// On a PC snow track (DESERT to the game) the fan behind a wheel is the tarmac smoke: 0.2 wide,
+// its ridge climbing to 1, often all but clear. It is given the shape of DESERT's full dust
+// cloud (1.9 wide, the ridge 0.6 the other side of the edges) in the bluish white of SNOWY's
+// plume, solid for its first two thirds. The path stays the game's.
+// That size is scaled by speed and bend (pc_track_plume)
+// A value between -1 and 1 that wanders smoothly with t (its own run for each seed)
+static float wander(float t, uint32_t seed) {
+    const float cell = std::floor(t), f = t - cell;
+    auto at = [seed](uint32_t n) {
+        uint32_t h = (n * 0x9E3779B1u) ^ (seed * 0x85EBCA6Bu);
+        h = (h ^ (h >> 15)) * 0x2C1B3C6Du;
+        return float((h ^ (h >> 13)) & 0xFFFFu) / 32767.5f - 1.0f;
+    };
+    const uint32_t n = uint32_t(int64_t(cell));
+    const float a = at(n), b = at(n + 1);
+    return a + (b - a) * f * f * (3.0f - 2.0f * f);
+}
+
+static void snowy_fan(R3DScene& out, const R3DViewport& v, const R3DInstance& in) {
+    const uint32_t first = v.trans_first + in.trans[0], end = v.trans_first + in.trans[1];
+    if (end > out.vertices.size() || end <= first || !is_fan(out.vertices[first])) return;
+    // the middle of the two edges, at each step along the fan
+    struct Step { float u; V3 sum; int n; };
+    std::vector<Step> steps;
+    auto step_at = [&](float u) -> Step* {
+        for (Step& t : steps)
+            if (std::fabs(t.u - u) < 0.01f) return &t;
+        return nullptr;
+    };
+    for (uint32_t k = first; k < end; k++) {
+        const R3DVertex& x = out.vertices[k];
+        if (x.uv[1] > 0.5f) continue;
+        Step* t = step_at(x.uv[0]);
+        if (!t) steps.push_back({x.uv[0], {0, 0, 0}, 0}), t = &steps.back();
+        t->sum = t->sum + load(x.pos), t->n++;
+    }
+    const V3 up = load(in.axes + 3);
+    const float size = g_snow_size.load();
+    const float time = float(out.frame % 360000) / 60.0f;
+    for (uint32_t k = first; k < end; k++) {
+        R3DVertex& x = out.vertices[k];
+        const float u = x.uv[0];   // (4 at the wheel, 0 at the tail)
+        const float alpha = u >= 1.59f ? 247.0f : 120.0f + 127.0f * u / 1.59f;
+        x.color = uint32_t(alpha) << 24 | 0x00EFE2DAu;
+        const Step* t = step_at(u);
+        if (!t) continue;
+        const V3 mid = t->sum * (1.0f / float(t->n)), at = load(x.pos);
+        // opening out from the wheel: full width from u 2.38 on
+        const float near = std::clamp((4.0f - u) / 0.81f, 0.0f, 1.0f), far = std::clamp((3.19f - u) / 0.81f, 0.0f, 1.0f);
+        // width and height wander on their own, the bumps running back along the trail; none at the wheel
+        const float wide = 1.0f + 0.25f * near * wander(time * 5.0f + u * 1.1f, in.start);
+        const float high = 1.0f + 0.35f * near * wander(time * 7.0f + u * 1.4f, in.start + 77u);
+        const float width = 0.2f + size * (0.7f * near + 1.0f * far) * wide, ridge = std::min(0.65f, size * (0.4f * near + 0.2f * far)) * high;   // (higher hid the car)
+        const V3 to = x.uv[1] > 0.5f ? mid + up * ridge : mid + (at - mid) * (width / 0.2f);
+        const V3 moved = to - at;
+        x.pos[0] += moved.x, x.pos[1] += moved.y, x.pos[2] += moved.z;
+        x.prev[0] += moved.x, x.prev[1] += moved.y, x.prev[2] += moved.z;
+    }
+}
+
+// Over a puddle of a PC track (its water cells, the ground code the game calls WATER) the game's own fans are the
+// DESERT puddle's brown ones: the same fans, blue
+static void water_tint(R3DScene& out, const std::vector<std::vector<R3DInstance>>& instances) {
+    for (const R3DViewport& v : out.viewports) {
+        if (v.build_index >= instances.size() || v.x > 0.5f || v.w < 495.5f) continue;
+        for (const R3DInstance& in : instances[v.build_index]) {
+            if ((in.start & 0xFFFFFF) >= 0x100000) continue;
+            for (uint32_t i = in.trans[0]; i < in.trans[1]; i++) {
+                const uint32_t k = v.trans_first + i;
+                if (k >= out.vertices.size() || !is_fan(out.vertices[k])) continue;
+                out.vertices[k].color = (out.vertices[k].color & 0xFF000000u) | 0x00F0B470u;   // (ABGR: R 70, G B4, B F0)
+            }
+        }
+    }
+}
+
+static void snow_tint(R3DScene& out, const std::vector<std::vector<R3DInstance>>& instances, bool tarmac) {
+    for (const R3DViewport& v : out.viewports) {
+        if (v.build_index >= instances.size() || v.x > 0.5f || v.w < 495.5f) continue;
+        bool fans = false;
+        for (const R3DInstance& in : instances[v.build_index]) {
+            if ((in.start & 0xFFFFFF) >= 0x100000) continue;
+            if (!tarmac) snowy_fan(out, v, in);
+            for (uint32_t i = in.trans[0]; i < in.trans[1]; i++) {
+                const uint32_t k = v.trans_first + i;
+                if (k >= out.vertices.size() || !is_fan(out.vertices[k])) continue;
+                if (!tarmac) { fans = true; continue; }
+                // Wheel by wheel: the game gives each fan the colour of the ground under its own wheel (a bluish
+                // grey on tarmac, a sand or earth one off it: red above blue). Only the bluish ones are tarmac smoke
+                const uint32_t c = out.vertices[k].color;
+                if ((c >> 16 & 0xFF) <= (c & 0xFF)) continue;
+                const uint32_t alpha = c >> 24;
+                // (tarmac: the tyre smoke of MOUNTAIN's asphalt, the same picture in its tint)
+                out.vertices[k].color = alpha << 24 | 0x00F0E0D0u;
+                fans = true;
+            }
+        }
+        if (!fans || v.world) continue;
+        for (const R3DInstance& in : instances[v.build_index]) {
+            if ((in.start & 0xFFFFFF) < 0x100000 || in.polygons != 1 || in.opaque[1] != in.opaque[0] + 6 || in.axes[8] < 0.999f) continue;
+            const uint32_t k = v.opaque_first + in.opaque[0];
+            if (k + 5 >= out.vertices.size() || !is_bit(out.vertices[k])) continue;
+            if (length(load(out.vertices[k].pos) - load(out.vertices[k + 1].pos)) > 1.0f) continue;
+            for (int c = 0; c < 6; c++) out.vertices[k + c].color &= 0x00FFFFFFu;
+        }
+    }
+}
 
 void r3d_sr2_dust(R3DScene& out, const std::vector<std::vector<R3DInstance>>& instances, R3DTextureRam* textures) {
     static const bool off = getenv("SR2_DUST") && atoi(getenv("SR2_DUST")) == 0;
     static FILE* log = getenv("SR2_DUSTLOG") ? fopen(getenv("SR2_DUSTLOG"), "w") : nullptr;
+    if (g_snow_tint) snow_tint(out, instances, false);
+    else if (g_tarmac) snow_tint(out, instances, true);
+    if (g_pc_on_water.load()) water_tint(out, instances);
     if (!g_enhanced || off) {
         g_parts.clear();
         g_emitters.clear();

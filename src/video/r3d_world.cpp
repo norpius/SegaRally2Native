@@ -799,7 +799,14 @@ void R3DWorldTracker::track(const std::vector<std::vector<R3DInstance>>& viewpor
     int kept_vp = -1;
     uint32_t kept_models = 0, kept_polygons = 0;
     float kept_axes[9];
+    // A PC track (R3DViewport::pc_cam): the viewport it is drawn in is the world, however little of the game's own course
+    // is left there. Counted as any other, an imported car (the Impreza's parts left out) could bring it under the minimum:
+    // no world, and the whole picture went black for that stretch of the road
+    int pc_vp = -1;
+    for (size_t vi = 0; vi < out.viewports.size(); vi++)
+        if (out.viewports[vi].pc_cam) pc_vp = int(vi);
     for (size_t vi = 0; vi < viewport_instances.size() && vi < out.viewports.size(); vi++) {
+        if (pc_vp >= 0 && int(vi) != pc_vp) continue;
         const auto& list = viewport_instances[vi];
         // Orientation groups weighted by polygons; the scenery is the largest
         struct Group {
@@ -869,7 +876,7 @@ void R3DWorldTracker::track(const std::vector<std::vector<R3DInstance>>& viewpor
     // few big pieces (Hoth's base: a handful of tunnel sections, each turned
     // its own way) is still one with thousands of polygons in three of them
     size_t min_models = best_polygons >= 1500 ? 3 : 8;
-    if (best < 0 || best_polygons < 300 || scenery.by_key.size() < min_models) {
+    if (best < 0 || (pc_vp < 0 && (best_polygons < 300 || scenery.by_key.size() < min_models))) {
         tracking_ = false;
         scenery_prev_ = {};
         return;
@@ -943,6 +950,26 @@ void R3DWorldTracker::track(const std::vector<std::vector<R3DInstance>>& viewpor
             fresh = true;   // a different scene: the camera stays where it was
             memset(velocity_, 0, sizeof(velocity_));
         }
+    }
+    // A PC track: its camera is known exactly (pc_pick's matrix, track to view), so it is not estimated. From the few models
+    // the arcade's course leaves on some stretches (down to one) it jumped about, and what is worked out from it with it: the
+    // car's attitude (R3DRenderer::car_fx_apply) took the jumps for leaps and moved the car in little jerks
+    float pc_axes[9];
+    if (pc_vp >= 0) {
+        const float* m = out.viewports[pc_vp].pc_view;
+        float cam[3];
+        for (int k = 0; k < 3; k++) {
+            const float* c = m + k * 4;
+            const float l = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+            for (int i = 0; i < 3; i++) pc_axes[k * 3 + i] = l > 0 ? c[i] / l : 0;
+            cam[k] = -(c[0] * m[12] + c[1] * m[13] + c[2] * m[14]) / (l > 0 ? l * l : 1);
+        }
+        for (int k = 0; k < 3; k++) velocity_[k] = tracking_ ? cam[k] - camera_[k] : 0.0f;
+        memcpy(camera_, cam, sizeof(cam));
+        memset(loop_offset_, 0, sizeof(loop_offset_));
+        memcpy(axes, pc_axes, sizeof(axes));
+        fresh = !tracking_;
+        lost_ = 0;
     }
     tracking_ = true;
     scenery_prev_ = std::move(scenery);

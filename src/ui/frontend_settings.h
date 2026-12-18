@@ -83,6 +83,7 @@ struct FrontendSettings {
     int button_prompts = 0;
     bool splash = true;     // the logo video at launch (splash_screens = 0: straight to the menu)
     bool menu_music = true; // the game's Main Title in the menus
+    int navigator = 1;      // the PC tracks' navigator: 0 the arcade's voice, 1 the 10 Year's man, 2 its woman
     // settings.ini only: UDP telemetry for SimHub and motion rigs (runtime/telemetry.h),
     // to 127.0.0.1 on this port. Off by default
     bool telemetry = false;

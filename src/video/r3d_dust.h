@@ -17,3 +17,7 @@ void r3d_sr2_dust(R3DScene& out, const std::vector<std::vector<R3DInstance>>& in
 void r3d_set_sr2_dust(bool enhanced);
 // The race is on the Snowy course: the dust is snow there (runtime.cpp, from the game's round)
 void r3d_set_sr2_snowy(bool snowy);
+// A snow track on a course that is not: the game's dust is made white, its bits of earth taken out
+void r3d_set_sr2_snow_tint(bool on, float size);
+// A PC track's tarmac under the car: a thin grey haze instead of DESERT's brown dust
+void r3d_set_sr2_tarmac(bool on);

@@ -1,8 +1,10 @@
 // The port's own code in place of single instructions of the game's
 // (tools/game_hooks.py, game_hooks.h).
 #include "game_hooks.h"
+#include "../video/pc_track.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -28,14 +30,26 @@ namespace {
 constexpr uint32_t CARD_FLAGS = 0x47D424;   // a word per card (the chosen one blinks); room for four
 constexpr int FOREST_CARD = 4;
 constexpr uint32_t FOREST_COURSE = 1;
-uint32_t g_forest_flag = 0;                 // the fifth card's flag, kept here
+uint32_t g_extra_flags[1 + PC_TRACKS_MAX] = {};   // the flags of the cards past the fourth, kept here
+constexpr uint32_t DESERT_CARD = 0;
+
+// the cards past the fourth: FOREST (when on), then the imported PC tracks
+bool is_forest(int card) { return card == FOREST_CARD && g_opt.forest; }
+bool extra_card(int card) { return card >= FOREST_CARD && card < sr2_cards(); }
+int pc_index(int card) { return card - FOREST_CARD - (g_opt.forest ? 1 : 0); }
 
 int card_of(uint32_t ea) { return int(int32_t(ea - CARD_FLAGS) >> 2); }
 }  // namespace
 
+// The carousel's cards: the arcade's four and FOREST. The imported PC tracks are not in it: they are
+// raced from PLAY > 10 YEAR CHAMPIONSHIP, which gives DESERT's card and the track here
 int sr2_cards() {
-    return g_opt.forest && !g_opt.arcade ? 5 : 4;
+    if (g_opt.arcade) return 4;
+    return 4 + (g_opt.forest ? 1 : 0);
 }
+
+static std::atomic<int> g_tenyear{-1};
+void sr2_set_tenyear(int track) { g_tenyear = track; }
 
 // The four cards were a quarter turn apart: the side ones at 90 degrees, the
 // back one alone. Five at 72 degrees on the same ellipse put the two at the
@@ -61,7 +75,9 @@ double sr2_card_radius(double angle, double radius) {
 // (from SR2_OWN_VROM: the 64 MB end in zeros from 0xFA6F40), so the renderer
 // tells it apart from DESERT's (R3DSceneBuilder::own_texture, app.cpp: the
 // picture and name band from res/forest/card.png)
-static constexpr uint32_t OWN_MODEL = 0x10000000;   // on the model number
+// The mark: the model number's top four bits (the offset, number << 4, leaves
+// them out): 1 FOREST's card, 2 + n the PC track n's
+static constexpr int OWN_SHIFT = 28;
 
 // A model's length in VROM words: its polygons up to the one marked last
 // (bit 2 of word 1) or a zero word 6 (real3d_spec.md, as R3DSceneBuilder::model)
@@ -80,9 +96,12 @@ static size_t model_words(const uint32_t* v, size_t from, size_t total) {
 
 // The copy of the model at addr in the free VROM (made once), addr itself
 // when there is no room
-static uint32_t own_copy(uint32_t addr) {
-    static std::unordered_map<uint32_t, uint32_t> copies;
-    static uint32_t next = SR2_OWN_VROM;
+static uint32_t own_copy(uint32_t addr, int set) {
+    static std::unordered_map<uint32_t, uint32_t> sets[1 + PC_TRACKS_MAX];
+    static uint32_t nexts[1 + PC_TRACKS_MAX] = {};
+    std::unordered_map<uint32_t, uint32_t>& copies = sets[set];
+    uint32_t& next = nexts[set];
+    if (!next) next = set ? SR2_OWN2_VROM + uint32_t(set - 1) * SR2_OWN2_STEP : SR2_OWN_VROM;
     auto it = copies.find(addr);
     if (it != copies.end()) return it->second;
     uint32_t copy = addr;
@@ -104,23 +123,25 @@ static uint32_t own_copy(uint32_t addr) {
 }
 
 uint32_t sr2_card_model(uint32_t table, uint32_t offset, bool) {
-    if (offset >> 2 >= uint32_t(FOREST_CARD)) return rd32(table) | OWN_MODEL;
+    const int card = int(offset >> 2);
+    if (card >= FOREST_CARD) return rd32(table) | uint32_t(is_forest(card) ? 1 : 2 + pc_index(card)) << OWN_SHIFT;
     return rd32(table + offset);
 }
 
 uint32_t sr2_model_address(uint32_t ea, uint32_t model) {
     uint32_t addr = rd32(ea);
-    return model & OWN_MODEL ? own_copy(addr) : addr;
+    const int mark = int(model >> OWN_SHIFT);
+    return mark ? own_copy(addr, mark - 1) : addr;
 }
 
 uint32_t sr2_card_flag_load(uint32_t ea) {
-    return card_of(ea) == FOREST_CARD && sr2_cards() > FOREST_CARD ? g_forest_flag : rd32(ea);
+    return extra_card(card_of(ea)) ? g_extra_flags[card_of(ea) - FOREST_CARD] : rd32(ea);
 }
 
 void sr2_card_flag_store(uint32_t ea, uint32_t v) {
     int card = card_of(ea);
-    if (card == FOREST_CARD && sr2_cards() > FOREST_CARD) {
-        g_forest_flag = v;
+    if (extra_card(card)) {
+        g_extra_flags[card - FOREST_CARD] = v;
         return;
     }
     wr32(ea, v);
@@ -130,7 +151,7 @@ void sr2_card_flag_store(uint32_t ea, uint32_t v) {
 // write (card 0) goes to FOREST's too
 void sr2_card_flag_store_all(uint32_t ea, uint32_t v) {
     wr32(ea, v);
-    if (card_of(ea) == 0) g_forest_flag = v;
+    if (card_of(ea) == 0) std::fill(std::begin(g_extra_flags), std::end(g_extra_flags), v);
 }
 
 // The palettes are a copy of 0xE97CC (0, 1, 3, 2) on the stack, four words.
@@ -259,8 +280,41 @@ static void forest_pace_notes() {
     wr32(STRUCT, GAME_AT);
 }
 
+// The checkpoint table (see forest_checkpoints) holds, for DESERT, the count, the track points of its checkpoint (one) and the lap line.
+// A PC stage has one checkpoint arch at most (the PC game's table of the arch's index is 0 for the stages without one) and the
+// lap line on the start: DESERT's row is written to that while the track is raced, and put back for every other race
+static void pc_checkpoints(uint32_t course, int track) {
+    constexpr uint32_t TABLE = 0xE5828, ROW = 0x14;
+    static uint32_t saved[ROW / 4] = {};
+    static bool have = false;
+    const uint32_t row = TABLE + ROW * course;
+    if (!have) {
+        const uint32_t n = rd32(row);   // DESERT's: 2 (one checkpoint at point 109, then the lap line, 256)
+        if (n < 1 || n > 4 || rd32(row + 4 * n) != 256) return;   // not the table this was written for
+        for (uint32_t i = 0; i < ROW / 4; i++) saved[i] = rd32(row + 4 * i);
+        have = true;
+    }
+    if (track < 0) {
+        for (uint32_t i = 0; i < ROW / 4; i++) wr32(row + 4 * i, saved[i]);
+        return;
+    }
+    std::vector<float> cps = pc_track_checkpoints(track);
+    if (cps.size() > 3) cps.resize(3);
+    uint32_t at = row;
+    wr32(at, uint32_t(cps.size() + 1)), at += 4;
+    for (float p : cps) wr32(at, uint32_t(std::lround(p))), at += 4;
+    wr32(at, 256);
+    printf("[track] checkpoints: %zu and the lap line\n", cps.size());
+}
+
 uint32_t sr2_course_id(uint32_t table, uint32_t offset) {
-    if (offset >> 2 != uint32_t(FOREST_CARD)) return rd32(table + offset);
+    const int card = int(offset >> 2);
+    const int track = g_tenyear;
+    const bool pc = track >= 0 && track < pc_track_count();
+    pc_track_select(pc ? track : -1);
+    pc_checkpoints(rd32(table + 4 * DESERT_CARD), pc ? track : -1);
+    if (pc) return rd32(table + 4 * DESERT_CARD);   // DESERT, with the PC track's road and scenery
+    if (!is_forest(card)) return rd32(table + offset);
     forest_practice_times();
     forest_checkpoints();
     forest_pace_notes();

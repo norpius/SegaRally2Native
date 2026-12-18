@@ -47,7 +47,9 @@ enum : uint32_t {
     R3D_TRANSLATOR = 1 << 13,
     R3D_WORLD = 1 << 16,       // part of the game world (the atmosphere applies)
     R3D_CAR = 1 << 17,         // a car drawn in a viewport of its own: the player's, the rivals near it (clear coat, glass)
+    R3D_CAR_DIRT = 1 << 19,    // an imported car's bodywork, dirty: three dirt pictures from replace >> 16, their amounts in shade
     R3D_ACTOR = 1 << 18,       // a model of the world turned its own way: the other cars, people (r3d_world.cpp)
+    R3D_STREET_LIGHT = 1 << 21, // a glow sprite whose picture is a streetlight's halo: a point light (STREET LIGHTS)
     R3D_NO_SHADOW = 1 << 20,   // receives no sun shadows (the dust's particles)
     R3D_DUST = 1 << 23,        // DUST: ENHANCED: a particle drawn by r3d.frag's dust() (r3d_dust.cpp)
     R3D_OWN_TEXTURE = 1 << 24, // replace is a picture of the port's own (R3DSceneBuilder::own_texture), not the pack's
@@ -62,6 +64,9 @@ struct R3DViewport {
     float x = 0, y = 0, w = 496, h = 384;   // native pixels, origin top-left
     float proj[16];                          // column-major, Vulkan clip space, reverse Z
     uint32_t node = 0;                       // culling RAM address of the viewport node (debugging)
+    // SR2_PC_SCENE: the track-to-view matrix of its camera, now and a frame ago
+    bool pc_cam = false;
+    float pc_view[16] = {}, pc_prev[16] = {};
     uint32_t build_index = 0;                // its list in R3DSceneBuilder::instances()
     uint32_t frustum[12] = {};               // its words 0x08-0x13: projection and frustum planes (debugging)
     // Its lens in the frame built before (x and y scale and offset, proj 0, 5,
@@ -121,6 +126,8 @@ struct R3DScene {
     // shadow otherwise had holes where the sun's rays left the car through
     // its sides turned away from the camera
     std::vector<R3DVertex> backs;
+    // SR2_PC_SCENE: the vertices of the arcade course (first, end), taken off the picture
+    std::vector<std::pair<uint32_t, uint32_t>> pc_hidden, pc_hidden_backs;
     uint64_t frame = 0;
     size_t polygons = 0;
     size_t moving = 0;   // vertices whose position changed since the previous frame
@@ -204,8 +211,13 @@ public:
         std::string over;   // optional PNG of the same size drawn over it (FOREST's PROTOTYPE badge)
     };
     void set_own_models(uint32_t own_from) { own_from_ = own_from; }
+    // further sets (the PC tracks' cards), a block of `step` words each from own_from
+    void set_own2_models(uint32_t own_from, uint32_t step) { own2_from_ = own_from, own2_step_ = step; }
     void set_own_pictures(TexturePack* pictures) { own_pictures_ = pictures; }
-    void own_texture(uint32_t tex, const OwnPicture& picture) { own_textures_[tex] = picture; }
+    // An imported car (sr2pc_stage/auto/esporta_auto.py, cars/<name>/car.bin) drawn in place of the Impreza's
+    // models, with the game's own matrices (steering, suspension, wheels turning stay the game's)
+    bool set_pc_car(const std::string& dir);
+    void own_texture(uint32_t tex, const OwnPicture& picture, int set = 0) { own_textures_[uint64_t(set) << 32 | tex] = picture; }
 
 private:
     float stage_ms_[7] = {};   // nodes, track, screen, pack, pair, smooth, sync
@@ -258,6 +270,18 @@ private:
     uint32_t matrix_base_ = 0, lod_base_ = 0;
     uint32_t color_table_ = 0x400;
     Mat coord_sys_{};
+    // SR2_PC_SCENE: the game camera found among the matrices set on the viewport base
+    struct PcSeen { float cam[3]; Mat m; size_t viewport; };
+    void pc_pick(R3DScene& out);
+    struct PcRange { size_t viewport; std::pair<size_t, size_t> opaque, trans, backs; 
+        float cam[3];   // the camera its subtree hangs under
+    };
+    std::vector<PcRange> pc_hidden_;
+    bool pc_on_ = false, pc_locked_ = false;
+    float pc_car_light_ = 1.0f;   // the PC track's baked light at the camera
+    Mat pc_last_{};
+    float pc_cam_[3] = {};
+    std::vector<PcSeen> pc_seen_;
     PrevVertex prev_[4];
     std::unordered_set<uint32_t> visited_viewports_;
     bool remove_letterbox_ = true;
@@ -356,8 +380,31 @@ private:
     std::unordered_map<uint32_t, uint32_t> frame_slots_;   // texture word -> slot, this frame
     TexturePack* own_pictures_ = nullptr;
     uint32_t own_from_ = 0x1000000;                           // VROM words of own models (none)
-    std::unordered_map<uint32_t, OwnPicture> own_textures_;   // texture word -> picture (own models only)
+    std::unordered_map<uint64_t, OwnPicture> own_textures_;   // set, texture word -> picture (own models only)
+    uint32_t own2_from_ = ~0u, own2_step_ = 1;
     std::unordered_set<uint32_t> own_seen_;                   // own models' texture words already logged
+    struct PcCarPart {
+        int kind = 0, tex = 0;       // 0 body and extras, 1 left wheel, 2 right wheel; 0 none, 1 body picture, 2 tyre picture
+        uint32_t rgba = 0xFFFFFFFFu;
+        std::vector<float> v;        // 8 floats a vertex: position, normal, uv
+        std::vector<uint16_t> idx;
+    };
+    std::vector<PcCarPart> pc_car_parts_;
+    uint32_t pc_car_slot_[10] = {};   // own picture slots: none, body, tyre, glass, then the body's dirt pictures (dust, mud, snow)
+    // The arcade car's own glass (polygon-RAM models the game keeps scrolling the reflection of): read, not drawn
+    struct GlassProbe { uint32_t tex = 0, flags = 0, color = 0; float umin = 0, umax = 0, vmin = 0, vmax = 0, usum = 0, vsum = 0; int n = 0; };
+    std::unordered_map<uint32_t, GlassProbe> glass_probe_;
+    bool in_probe_ = false;
+    float pc_hub_[4] = {0, 1.25f, 0, -1.25f};   // the imported car's front and rear wheel hubs (x, z), car space (cars/<NAME>/hubs.txt)
+    bool pc_hub_known_ = false;
+    std::vector<std::array<float, 4>> pc_lights_;    // the tail lamps: scale, x, y, z (cars/<NAME>/lights.txt)
+    std::vector<std::array<float, 4>> pc_exhaust_;   // the imported car's exhausts: scale, x, y, z (cars/<NAME>/exhaust.txt)
+    Mat pc_body_m_{};                           // the body's matrix of the last frame (the wheels are placed by it)
+    bool pc_body_seen_ = false;
+    int pc_car_loaded_ = 0;                     // g_pc_car_choice's car in memory; -1 the one set by SR2_PCCAR
+    void sync_pc_car();
+    std::string pc_car_dir_;
+    uint32_t pc_car_emit(int kind, const Mat& m, const Attribs& a, uint64_t instance);
 
     // Models drawn in each viewport, for the interpolation (copies of a model
     // are paired by place) and the world tracking

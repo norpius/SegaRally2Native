@@ -1,4 +1,5 @@
 #include "r3d_scene.h"
+#include "pc_track.h"
 
 #include <chrono>
 
@@ -114,7 +115,16 @@ void R3DSceneBuilder::build_front(const R3DFrameState& state, R3DScene& out, Par
     auto t0 = clock::now();
     viewport(0x800000, 0);
     auto t1 = clock::now();
-    world_.track(viewport_instances_, out);
+    if (pc_on_) pc_pick(out);
+    world_.track(viewport_instances_, out);   // (after pc_pick: a PC track's viewport is the world)
+    if (!pc_on_) {
+        pc_locked_ = false;
+        static const char* light_test = getenv("SR2_PCLIGHT");
+        pc_car_light_ = light_test ? float(atof(light_test)) : 1.0f;
+        r3d_set_sr2_tarmac(false);
+        out.pc_hidden.clear();
+        out.pc_hidden_backs.clear();
+    }
     auto t2 = clock::now();
     // Draw order: priority 0..3, list order within a priority
     std::stable_sort(out.viewports.begin(), out.viewports.end(),
@@ -190,11 +200,13 @@ void R3DSceneBuilder::build_front(const R3DFrameState& state, R3DScene& out, Par
     // without ray tracing they are the cars' shadow, as in the arcade.
     // SR2_BLOB_SHADOW=F: F of their opacity where they show (to compare)
     static const float blob_keep = getenv("SR2_BLOB_SHADOW") ? float(atof(getenv("SR2_BLOB_SHADOW"))) : 0.7f;
-    if (hide_blob_shadows_ || blob_keep != 1.0f)
+    // (On a PC track the traced shadows do not reach its scene, which has its own pipeline: the patch stays, as in the arcade)
+    const bool hide_blobs = hide_blob_shadows_ && pc_track_id() == 0;
+    if (hide_blobs || blob_keep != 1.0f)
         for (R3DVertex& x : out.vertices)
             if ((x.flags & (R3D_WORLD | R3D_LUMINOUS | R3D_TEXTURED)) == (R3D_WORLD | R3D_LUMINOUS) &&
                 (x.color & 0x00FFFFFFu) == 0 && (x.color >> 24) < 255)
-                x.color = uint32_t(std::clamp(float(x.color >> 24) * (hide_blob_shadows_ ? 0.0f : blob_keep), 0.0f, 255.0f) + 0.5f) << 24;
+                x.color = uint32_t(std::clamp(float(x.color >> 24) * (hide_blobs ? 0.0f : blob_keep), 0.0f, 255.0f) + 0.5f) << 24;
     // Sega Rally 2 draws the player's car in a full-screen viewport of its
     // own beside the world's (not the world: no fog, no haze), lit by the sun;
     // the HUD's 3D gauges are in small ones and the others hold a polygon or two
@@ -214,7 +226,16 @@ void R3DSceneBuilder::build_front(const R3DFrameState& state, R3DScene& out, Par
         for (uint32_t i = v.trans_first; i < v.trans_first + v.trans_count; i++) out.vertices[i].flags |= R3D_CAR;
     }
     settle_player_car(out);
-    static const float shine = getenv("SR2_SHINE") ? float(atof(getenv("SR2_SHINE"))) : 0.0f;   // the cars' painted shine layer, F of its strength: left out (it veiled the paint, a grey box over the roof); SR2_SHINE=F brings it back
+    // In a PC track's tunnel or shade the cars get darker with the road (their lamps and flames do not)
+    if (pc_car_light_ < 0.999f) {
+        const float k = 0.15f + 0.85f * pc_car_light_;
+        for (R3DVertex& x : out.vertices)
+            if (((x.flags & R3D_CAR) || (x.flags & (R3D_ACTOR | R3D_SPECULAR)) == (R3D_ACTOR | R3D_SPECULAR)) &&
+                !(x.flags & R3D_LUMINOUS))
+                x.color = (x.color & 0xFF000000u) | uint32_t(float((x.color >> 16) & 255) * k) << 16 |
+                          uint32_t(float((x.color >> 8) & 255) * k) << 8 | uint32_t(float(x.color & 255) * k);
+    }
+    const float shine = getenv("SR2_SHINE") ? float(atof(getenv("SR2_SHINE"))) : 0.0f;   // the cars' painted shine layer, F of its strength: left out (it veiled the paint, a grey box over the roof); SR2_SHINE=F brings it back
     // (Not the glows the game draws with a texture alpha too, alpha tested,
     // which the shine layer never is: the spectators' camera flashes, turned
     // their own way to face an outside camera, are actors, and went with it:
@@ -251,6 +272,17 @@ void R3DSceneBuilder::build_front(const R3DFrameState& state, R3DScene& out, Par
         v.has_prev_lens = true;
         for (int k = 0; k < 4; k++) v.prev_lens[k] = was[k];
     }
+    {   // The end-of-race replay of a PC track: the PC camera's own lens (zoom), over the game's
+        static float was = 1.0f;
+        const float z = pc_replay_zoom();
+        for (R3DViewport& v : out.viewports)
+            if (v.pc_cam) {
+                v.proj[0] *= z;
+                v.proj[5] *= z;
+                if (v.has_prev_lens) v.prev_lens[0] *= was, v.prev_lens[1] *= was;
+            }
+        was = z;
+    }
     auto t4a = clock::now();
     part.keys.swap(keys_);
     part.back_keys.swap(back_keys_);
@@ -272,6 +304,24 @@ void R3DSceneBuilder::build_back(R3DScene& out, Part& part) {
     if (!no_smooth) smooth_car_normals(out);
     auto t4c = clock::now();
     if (!no_sync) sync_car_layers(out);
+    // SR2_PC_SCENE: the arcade course leaves the picture only now, after it has
+    // served to follow the camera and pair the frames: its triangles shrink to nothing
+    // (in the replay the cars stand in the course's own viewport, not one of their own as in the race: they stay)
+    const bool replay = pc_track_replay();
+    const bool keep_blob = true;
+    auto take_off = [replay, keep_blob](std::vector<R3DVertex>& list, const std::vector<std::pair<uint32_t, uint32_t>>& ranges) {
+        for (const auto& r : ranges)
+            for (size_t i = r.first; i < r.second && i < list.size(); i++) {
+                if (replay && ((list[i].flags & R3D_CAR) || (list[i].flags & (R3D_ACTOR | R3D_SPECULAR)) == (R3D_ACTOR | R3D_SPECULAR))) continue;
+                // the dark patch the game lays under a car as its shadow stays (black, self-lit, see-through, untextured): the PC road has
+                // none of its own, and the traced shadows do not reach it
+                if (keep_blob && (list[i].flags & (R3D_WORLD | R3D_LUMINOUS | R3D_TEXTURED)) == (R3D_WORLD | R3D_LUMINOUS) &&
+                    (list[i].color & 0x00FFFFFFu) == 0 && (list[i].color >> 24) > 0 && (list[i].color >> 24) < 255) continue;
+                memset(list[i].pos, 0, sizeof(list[i].pos)), memset(list[i].prev, 0, sizeof(list[i].prev));
+            }
+    };
+    take_off(out.vertices, out.pc_hidden);
+    take_off(out.backs, out.pc_hidden_backs);
     r3d_sr2_dust(out, link_instances_, part.texture_ram);   // adds vertices: after the pairing
     auto t5 = clock::now();
     for (int k = 0; k < 4; k++) stage_ms_[k] = part.ms[k];
@@ -1749,6 +1799,7 @@ void R3DSceneBuilder::viewport(uint32_t addr, int depth) {
         Mat m0 = matrix(0);
         Mat base{};
         M4::mul(c.m, m0.m, base.m);
+        pc_on_ = g_pc_track.load(std::memory_order_relaxed) >= 0;
         coord_sys_ = base;
         coord_sys_.m[12] = coord_sys_.m[13] = coord_sys_.m[14] = 0;
 
@@ -1783,6 +1834,66 @@ void R3DSceneBuilder::viewport(uint32_t addr, int depth) {
 
     uint32_t next = vp(1);
     if (next != 0x01000000 && (next & 0xFFFFFF)) viewport(next & 0xFFFFFF, depth + 1);
+}
+
+// SR2_PC_SCENE: the game's camera, the place most of the matrices of this frame
+// agree on (the course is split over several viewports), away from the origin
+// of what they move; the PC stage is drawn in the first viewport that has it
+void R3DSceneBuilder::pc_pick(R3DScene& out) {
+    auto near = [](const float* a, const float* b) { return std::fabs(a[0] - b[0]) + std::fabs(a[1] - b[1]) + std::fabs(a[2] - b[2]); };
+    const PcSeen* best = nullptr;
+    int votes = 1;
+    for (const PcSeen& a : pc_seen_) {
+        // (not the HUD's, which stand at the origin with no height; the game's camera,
+        // above the road, passes by the origin too, just after a start)
+        if (std::fabs(a.cam[1]) < 0.5f && a.cam[0] * a.cam[0] + a.cam[2] * a.cam[2] < 4.0f) continue;
+        int n = 0;
+        for (const PcSeen& b : pc_seen_) n += near(a.cam, b.cam) < 0.05f;
+        if (n > votes) votes = n, best = &a;
+    }
+    // The replay (phase 3) has one camera for the course (the cars' viewports have their own, so two never agree): the one of
+    // the course's viewport, drawn first
+    if (!best && pc_track_replay())
+        for (const PcSeen& a : pc_seen_)
+            if (!best || a.viewport < best->viewport) best = &a;
+    size_t at = ~size_t(0);
+    if (best) {
+        for (const PcSeen& q : pc_seen_)
+            if (near(q.cam, best->cam) < 0.05f && q.viewport < out.viewports.size() &&
+                (at == ~size_t(0) || out.viewports[q.viewport].priority < out.viewports[at].priority))
+                at = q.viewport;
+        if (at != ~size_t(0)) {
+            R3DViewport& v = out.viewports[at];
+            bool cut = !pc_locked_ || near(best->cam, pc_cam_) > 20.0f;
+            v.pc_cam = true;
+            memcpy(v.pc_view, best->m.m, 64);
+            memcpy(v.pc_prev, cut ? best->m.m : pc_last_.m, 64);
+            pc_last_ = best->m;
+            memcpy(pc_cam_, best->cam, sizeof(pc_cam_));
+        }
+    }
+    pc_locked_ = best != nullptr;
+    // (any PC track: the tint itself goes wheel by wheel, by the colour the game gave each wheel's smoke; the racing
+    // line's "asphalt" file, one flag a point, knows nothing of a wheel off the road)
+    r3d_set_sr2_tarmac(best != nullptr);
+    pc_car_light_ = best ? pc_track_light(best->cam[0], best->cam[2]) : 1.0f;
+    static const char* light_test = getenv("SR2_PCLIGHT");   // (testing: the car's light as in a tunnel, 0..1)
+    if (light_test) pc_car_light_ = float(atof(light_test));
+    pc_seen_.clear();
+    out.pc_hidden.clear();
+    out.pc_hidden_backs.clear();
+    // Only from the viewport that holds the course, the one the PC stage is drawn
+    // in: the cars are in one of their own, under the same camera (and it can hold
+    // more than what is left of the old course, far from its track)
+    if (best)
+        for (const PcRange& h : pc_hidden_) {
+            if (h.viewport != at || h.viewport >= out.viewports.size() || near(h.cam, best->cam) >= 8.0f) continue;
+            const R3DViewport& v = out.viewports[h.viewport];
+            out.pc_hidden.push_back({uint32_t(v.opaque_first + h.opaque.first), uint32_t(v.opaque_first + h.opaque.second)});
+            out.pc_hidden.push_back({uint32_t(v.trans_first + h.trans.first), uint32_t(v.trans_first + h.trans.second)});
+            out.pc_hidden_backs.push_back({uint32_t(v.back_first + h.backs.first), uint32_t(v.back_first + h.backs.second)});
+        }
+    pc_hidden_.clear();
 }
 
 void R3DSceneBuilder::node_ptr(uint32_t ptr, const Mat& m, const Attribs& a, int depth) {
@@ -1847,6 +1958,33 @@ void R3DSceneBuilder::node(uint32_t addr, const Mat& parent, Attribs a, int dept
         Mat n = matrix(w[3] & 0xFFF);
         M4::mul(parent.m, n.m, m.m);
     }
+    // SR2_PC_SCENE: the course hangs below the camera matrix, set on the viewport's base; once that
+    // camera is known, everything under it is left out (the PC stage is drawn there)
+    struct PcHide {   // notes what this subtree adds to the lists, to be taken off the picture
+        R3DSceneBuilder* b = nullptr;
+        size_t opaque = 0, trans = 0, backs = 0;
+        float cam[3] = {};
+        ~PcHide() {
+            if (b) b->pc_hidden_.push_back({b->out_->viewports.size(), {opaque, b->opaque_.size()}, {trans, b->trans_.size()}, {backs, b->backs_.size()}, {cam[0], cam[1], cam[2]}});
+        }
+    } pc_hide;
+    if (pc_on_ && !(w[0] & 0x10) && (w[3] & 0xFFF) && !memcmp(parent.m, coord_sys_.m, 12 * sizeof(float))) {
+        float turned = 0;   // (the HUD's needles and arrows are moved, never turned as a camera is)
+        for (int i = 0; i < 11; i++)
+            if (i % 4 != 3) turned = std::max(turned, std::fabs(m.m[i] - coord_sys_.m[i]));
+        if (turned >= 1e-5f) {
+            PcSeen s;
+            s.m = m;
+            s.viewport = out_->viewports.size();
+            for (int k = 0; k < 3; k++) s.cam[k] = -(m.m[k * 4] * m.m[12] + m.m[k * 4 + 1] * m.m[13] + m.m[k * 4 + 2] * m.m[14]);
+            pc_seen_.push_back(s);
+            // (noted for every camera; pc_pick takes off those under the one it picks,
+            // so the frame of a camera cut hides the course too)
+            pc_hide.b = this;
+            pc_hide.opaque = opaque_.size(), pc_hide.trans = trans_.size(), pc_hide.backs = backs_.size();
+            memcpy(pc_hide.cam, s.cam, sizeof(pc_hide.cam));
+        }
+    }
     if (w[0] & 0x80) {   // reset matrix: keep translation and scale, rotation = coordinate system
         float len[3];
         for (int c = 0; c < 3; c++)
@@ -1909,8 +2047,318 @@ void R3DSceneBuilder::node(uint32_t addr, const Mat& parent, Attribs a, int dept
     }
 }
 
+
+// ---- An imported car (cars/<name>/car.bin, made by sr2pc_stage/auto/esporta_auto.py) ----
+// Drawn in place of the Impreza's models (the arcade's 6A1F7D body and its 6A8F6D / 6A966D wheels), with the matrices
+// the game gives them. The rest of the Impreza's own parts are left out
+namespace {
+constexpr uint32_t PC_CAR_BODY = 0x6A1F7D, PC_CAR_WHEEL_L = 0x6A8F6D, PC_CAR_WHEEL_R = 0x6A966D;
+bool pc_car_hidden(uint32_t a) {
+    switch (a) {
+    case 0x6A5DFD: case 0x6A6307: case 0x6A5F3F: case 0x6A8B52: case 0x6500CD: case 0x64FEE5: case 0x61DFAD:
+    case 0x61CF21: case 0x71351C: case 0x713A00: case 0x711BA1: case 0x711BCF:
+    case 0x6A5F9B:   // (the brake light's glow, drawn only while braking)
+    case 0x003FF5: case 0x00400C: case 0x004023: case 0x00403A:   // (polygon RAM: a brake disc's single polygon at each of the Impreza's wheels, left where they were)
+    case 0x0025C6: case 0x003CB7: case 0x003F45:   // (polygon RAM: the Impreza's glass and the like, in the car's viewport)
+        return true;
+    }
+    return false;
+}
+}  // namespace
+
+bool R3DSceneBuilder::set_pc_car(const std::string& dir) {
+    pc_car_parts_.clear();
+    FILE* f = fopen((dir + "/car.bin").c_str(), "rb");
+    if (!f) return false;
+    uint32_t magic = 0, n = 0;
+    bool ok = fread(&magic, 4, 1, f) == 1 && magic == 0x31524143u && fread(&n, 4, 1, f) == 1 && n > 0 && n < 64;
+    for (uint32_t i = 0; ok && i < n; i++) {
+        uint32_t h[5];
+        ok = fread(h, 4, 5, f) == 5 && h[3] < 100000 && h[4] < 200000;
+        if (!ok) break;
+        PcCarPart p;
+        p.kind = int(h[0]);
+        p.tex = int(h[1]);
+        p.rgba = h[2];
+        p.v.resize(size_t(h[3]) * 8);
+        p.idx.resize(size_t(h[4]) * 3 + ((h[4] * 3) & 1));
+        ok = fread(p.v.data(), 4, p.v.size(), f) == p.v.size() && fread(p.idx.data(), 2, p.idx.size(), f) == p.idx.size();
+        p.idx.resize(size_t(h[4]) * 3);
+        pc_car_parts_.push_back(std::move(p));
+    }
+    fclose(f);
+    if (!ok) pc_car_parts_.clear();
+    pc_car_dir_ = dir;
+    memset(pc_car_slot_, 0, sizeof(pc_car_slot_));
+    pc_hub_known_ = false;
+    if (FILE* h = fopen((dir + "/hubs.txt").c_str(), "r")) {   // front x, z, rear x, z (cars' own wheelbase and track, read off the body)
+        pc_hub_known_ = fscanf(h, "%f %f %f %f", &pc_hub_[0], &pc_hub_[1], &pc_hub_[2], &pc_hub_[3]) == 4;
+        fclose(h);
+    }
+    pc_lights_.clear();
+    if (FILE* h = fopen((dir + "/lights.txt").c_str(), "r")) {
+        std::array<float, 4> e;
+        while (pc_lights_.size() < 2 && fscanf(h, "%f %f %f %f", &e[0], &e[1], &e[2], &e[3]) == 4) pc_lights_.push_back(e);
+        fclose(h);
+    }
+    pc_exhaust_.clear();
+    if (FILE* h = fopen((dir + "/exhaust.txt").c_str(), "r")) {
+        std::array<float, 4> e;
+        while (pc_exhaust_.size() < 2 && fscanf(h, "%f %f %f %f", &e[0], &e[1], &e[2], &e[3]) == 4) pc_exhaust_.push_back(e);
+        fclose(h);
+    }
+    printf("[car] imported car %s: %zu parts\n", dir.c_str(), pc_car_parts_.size());
+    return !pc_car_parts_.empty();
+}
+
+void R3DSceneBuilder::sync_pc_car() {
+    const int want = g_pc_car_choice.load();
+    if (want == pc_car_loaded_ || pc_car_loaded_ < 0) return;   // (-1: SR2_PCCAR's, held)
+    pc_car_loaded_ = want;
+    if (want <= 0) { pc_car_parts_.clear(); return; }
+    const std::string dir = pc_car_dir(want);
+    if (dir.empty() || !set_pc_car(dir)) pc_car_parts_.clear();
+}
+
+uint32_t R3DSceneBuilder::pc_car_emit(int kind, const Mat& m, const Attribs& a, uint64_t instance) {
+    if (!own_pictures_) return 0;
+    if (!pc_car_slot_[1]) pc_car_slot_[1] = own_pictures_->own_picture(pc_car_dir_ + "/tex/body.png", 0.0f, 1.0f, false);
+    if (!pc_car_slot_[2]) pc_car_slot_[2] = own_pictures_->own_picture(pc_car_dir_ + "/tex/ta_tire.png", 0.0f, 1.0f, false);
+    if (!pc_car_slot_[3]) pc_car_slot_[3] = own_pictures_->own_picture(pc_car_dir_ + "/tex/glass.png", 0.0f, 1.0f, false);
+    // The dirt (dust, mud, snow: body_dirt0, 1, 2) is mixed into the body's picture per pixel by the shader (CAR_DIRT), by how
+    // much of each the car has: nothing laid over the body (a shell a few mm off it let the clean paint show along the edges).
+    // The three pictures in slots one after the other, the first in the high half of "replace", the amounts in "shade"
+    static const char* dirt_test = getenv("SR2_PCCAR_DIRT");   // (testing: fixed "dust,mud,snow")
+    float level[3] = {g_pc_car_dust.load(), g_pc_car_dirt.load(), g_pc_car_snow.load()};
+    if (dirt_test) { level[0] = level[1] = level[2] = 0.0f; sscanf(dirt_test, "%f,%f,%f", &level[0], &level[1], &level[2]); }
+    static const int dirt_slot[3] = {5, 8, 9};
+    for (int l = 0; l < 3; l++)
+        if (level[l] > 0.01f && !pc_car_slot_[dirt_slot[l]])
+            for (int n = 0; n < 3; n++)   // (all three together: their slots follow one another)
+                pc_car_slot_[dirt_slot[n]] = own_pictures_->own_picture(pc_car_dir_ + "/tex/body_dirt" + std::to_string(n) + ".png", 0.0f, 1.0f, false);
+    const uint32_t dirt_base = pc_car_slot_[5] && pc_car_slot_[8] == pc_car_slot_[5] + 1 && pc_car_slot_[9] == pc_car_slot_[5] + 2 ? pc_car_slot_[5] : 0;
+    uint32_t amounts = 0;   // 6 bits each
+    for (int l = 0; l < 3; l++) amounts |= uint32_t(std::clamp(level[l], 0.0f, 1.0f) * 63.0f + 0.5f) << (6 * l);
+    const float inv_scale = a.model_scale != 0 ? 1.0f / a.model_scale : 1.0f;
+    uint32_t drawn = 0;
+    // The wheels: the game puts them where the Impreza's are; the imported car's hubs (cars/<NAME>/hubs.txt, read off its body)
+    // are elsewhere (a Stratos is short, a Delta is wide): each wheel is moved, in the car's frame, from the game's hub to its own
+    float wheel_off[3] = {0, 0, 0};
+    if (kind != 0 && pc_hub_known_ && pc_body_seen_) {
+        const float* b = pc_body_m_.m;
+        const float d[3] = {m.m[12] - b[12], m.m[13] - b[13], m.m[14] - b[14]};
+        const float l0 = b[0] * b[0] + b[1] * b[1] + b[2] * b[2], l2 = b[8] * b[8] + b[9] * b[9] + b[10] * b[10];
+        if (l0 > 1e-6f && l2 > 1e-6f) {
+            const float cx = (b[0] * d[0] + b[1] * d[1] + b[2] * d[2]) / l0, cz = (b[8] * d[0] + b[9] * d[1] + b[10] * d[2]) / l2;
+            const float* hub = cz < 0 ? &pc_hub_[0] : &pc_hub_[2];   // (x, z of the hub at the car's back or its front)
+            const float tx = cx < 0 ? -std::fabs(hub[0]) : std::fabs(hub[0]);
+            const float dx = tx - cx, dz = hub[1] - cz;
+            for (int c = 0; c < 3; c++) wheel_off[c] = b[c] * dx + b[8 + c] * dz;
+        }
+    }
+    static const bool vflip = getenv("SR2_PCCAR_VFLIP") != nullptr;
+    static const bool uflip = getenv("SR2_PCCAR_UFLIP") != nullptr;   // (testing which way the pictures are mirrored)
+    for (const PcCarPart& p : pc_car_parts_) {
+        if (p.kind != kind || p.tex == 4) continue;   // (tex 4: the files' old dirt shell, not drawn)
+        const bool dirty = p.tex == 1 && amounts && dirt_base;
+        const uint32_t slot = pc_car_slot_[p.tex];
+        if (p.tex && !slot) continue;
+        const float alpha_part = (p.tex == 3 || !p.tex) ? float(p.rgba >> 24) / 255.0f : 1.0f;
+        const float alpha = std::min(1.0f, alpha_part * a.alpha);
+        if (alpha <= 0) continue;
+        uint32_t color = ((p.tex && p.tex != 3) ? 0x00FFFFFFu : (p.rgba & 0x00FFFFFFu)) | uint32_t(alpha * 255.0f + 0.5f) << 24;
+        if (p.tex == 3) {   // (the glass is self-lit: dimmed here with the car in a PC track's tunnel or shade)
+            const float dim = 0.15f + 0.85f * pc_car_light_;
+            color = (color & 0xFF000000u) | uint32_t(float((color >> 16) & 255) * dim) << 16 | uint32_t(float((color >> 8) & 255) * dim) << 8 |
+                    uint32_t(float(color & 255) * dim);
+        }
+        uint32_t flags = p.tex ? (R3D_TEXTURED | R3D_OWN_TEXTURE) : 0;
+        // The glass (tex 3): a see-through self-lit texture, specular, as the game's own glass is: the clear coat's sky and sun reflections (r3d.frag)
+        if (p.tex == 3) flags |= R3D_LUMINOUS | R3D_SPECULAR;
+        flags |= R3D_SMOOTH_U | R3D_SMOOTH_V;
+        if (dirty) flags |= R3D_CAR_DIRT;
+        const bool translucent = alpha < 0.999f;
+        for (size_t t = 0; t + 2 < p.idx.size() + 0 && t / 3 < p.idx.size() / 3; t += 3) {
+            R3DVertex q[3];
+            for (int k = 0; k < 3; k++) {
+                const float* s = p.v.data() + size_t(p.idx[t + k]) * 8;
+                M4::point(m.m, s, q[k].pos);
+                for (int c = 0; c < 3; c++) q[k].pos[c] += wheel_off[c];
+                float n[3];
+                M4::vec(m.m, s + 3, n);
+                for (int c = 0; c < 3; c++) q[k].nrm[c] = n[c] * inv_scale;
+                if (p.tex == 3) {   // (the glass's blotches of dust are laid by its uv: spread them over the pane by position, lightly)
+                    q[k].uv[0] = s[0] * 1.3f + s[2] * 0.7f;
+                    q[k].uv[1] = std::clamp(0.35f + s[1] * 0.6f, 0.0f, 1.0f);
+                } else {
+                    q[k].uv[0] = uflip ? 1.0f - s[6] : s[6];
+                    q[k].uv[1] = vflip ? 1.0f - s[7] : s[7];
+                }
+                q[k].color = color;
+                q[k].tex = 0;
+                q[k].flags = flags;
+                q[k].shade = dirty ? float(amounts) : 0.0f;
+                q[k].fog = 0;
+                q[k].spec = p.tex == 1 ? 0.5f : 0.0f;
+                q[k].replace = !p.tex ? 0 : dirty ? slot | dirt_base << 16 : slot;
+            }
+            // (Both sides of every triangle: the files' winding is not the same all over, and the depth test hides the back ones)
+            const uint64_t key = instance | (uint64_t(drawn) << 3);
+            auto& list = translucent ? trans_ : opaque_;
+            auto& keys = translucent ? trans_keys_ : opaque_keys_;
+            for (int k = 0; k < 3; k++) {
+                list.push_back(q[k]);
+                keys.push_back((translucent ? key | (1ull << 31) : key) | uint64_t(k));
+            }
+            drawn++;
+        }
+        // The arcade's moving reflection over the glass: the game's own reflection picture, its v scrolled the way the game scrolls it
+        // (read from its glass model, glass_probe_), laid on the same panes, see-through and self-lit as the game draws it
+        if (p.tex == 3) {
+            auto g = glass_probe_.find(0x003CB7);
+            if (g == glass_probe_.end()) g = glass_probe_.find(0x003F45);
+            if (g != glass_probe_.end() && g->second.n) {
+                const GlassProbe& gp = g->second;
+                const float vmid = gp.vsum / gp.n, umid = gp.usum / gp.n;
+                // (self-lit, so a PC track's tunnel or shade must dim it here: the reflection of the sky nearly goes, or the
+                // rear window shines white in the dark)
+                const float open_sky = std::min(1.0f, std::max(0.0f, (pc_car_light_ - 0.45f) / 0.5f));
+                const float al = std::min(1.0f, float(gp.color >> 24) / 255.0f * a.alpha * 0.6f * std::max(1.0f, float(p.rgba >> 24) / 150.0f)) * (0.08f + 0.92f * open_sky);   // (a glass more opaque than the game's: its reflection stronger)
+                const float dim = 0.15f + 0.85f * pc_car_light_;
+                const uint32_t tint = uint32_t(float((gp.color >> 16) & 255) * dim) << 16 | uint32_t(float((gp.color >> 8) & 255) * dim) << 8 |
+                                      uint32_t(float(gp.color & 255) * dim);
+                for (size_t t = 0; t + 2 < p.idx.size(); t += 3) {
+                    R3DVertex q[3];
+                    for (int k = 0; k < 3; k++) {
+                        const float* s = p.v.data() + size_t(p.idx[t + k]) * 8;
+                        M4::point(m.m, s, q[k].pos);
+                        float n[3];
+                        M4::vec(m.m, s + 3, n);
+                        for (int c = 0; c < 3; c++) q[k].nrm[c] = n[c] * inv_scale;
+                        q[k].uv[0] = umid + s[0] * 0.45f;
+                        q[k].uv[1] = vmid + s[2] * 0.14f;
+                        q[k].color = tint | uint32_t(al * 255.0f + 0.5f) << 24;
+                        q[k].tex = gp.tex;
+                        q[k].flags = gp.flags;
+                        q[k].shade = 0;
+                        q[k].fog = 0;
+                        q[k].spec = 0.0f;
+                        q[k].replace = 0;
+                    }
+                    const uint64_t key = instance | (uint64_t(drawn) << 3);
+                    for (int k = 0; k < 3; k++) {
+                        trans_.push_back(q[k]);
+                        trans_keys_.push_back((key | (1ull << 31)) | uint64_t(k));
+                    }
+                    drawn++;
+                }
+            }
+        }
+    }
+    // Braking: the tail lamps glow, and an exhaust now and then pops a flame that lights the car's back and the road (the PC game's
+    // bkfire and bk_light nodes, cars/<NAME>/exhaust.txt and lights.txt): self-lit, see-through squares of the fire and glow pictures
+    if (kind == 0) {
+        static const char* flame_test = getenv("SR2_PCCAR_FLAME");   // (testing: a fixed strength)
+        static const bool brake_test = getenv("SR2_PCCAR_BRAKE") != nullptr;
+        const float pops[2] = {flame_test ? float(atof(flame_test)) : g_pc_car_flame_a.load(), flame_test ? float(atof(flame_test)) : g_pc_car_flame_b.load()};
+        const float brake = brake_test ? 1.0f : g_pc_car_brake.load();
+        if (!pc_car_slot_[6]) pc_car_slot_[6] = own_pictures_->own_picture(pc_car_dir_ + "/tex/flame.png", 0.0f, 1.0f, false);
+        if (!pc_car_slot_[7]) pc_car_slot_[7] = own_pictures_->own_picture(pc_car_dir_ + "/tex/glow.png", 0.0f, 1.0f, false);
+        static const float uvs[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+        // a square of side 2*size centred at c in the car's frame, in plane 0 (x, y: seen from behind), 1 (x, z: flat) or 2 (y, z: from the side)
+        auto quad = [&](const float* c0, int plane, float size, uint32_t rgb, float alpha, uint32_t slot) {
+            if (!slot || alpha <= 0.01f) return;
+            float corner[4][3];
+            for (int k = 0; k < 4; k++) {
+                const float u = uvs[k][0] * 2 - 1, v = uvs[k][1] * 2 - 1;
+                float c[3] = {c0[0], c0[1], c0[2]};
+                if (plane == 0) { c[0] += u * size; c[1] += v * size; }
+                else if (plane == 1) { c[0] += u * size; c[2] += v * size; }
+                else { c[1] += u * size; c[2] += v * size; }
+                memcpy(corner[k], c, sizeof(c));
+            }
+            static const int tri[6] = {0, 1, 2, 0, 2, 3};
+            for (int k = 0; k < 6; k++) {
+                R3DVertex q;
+                M4::point(m.m, corner[tri[k]], q.pos);
+                q.nrm[0] = q.nrm[1] = q.nrm[2] = 0.0f;
+                q.uv[0] = uvs[tri[k]][0];
+                q.uv[1] = uvs[tri[k]][1];
+                q.color = (rgb & 0x00FFFFFFu) | uint32_t(std::min(1.0f, alpha * a.alpha) * 255.0f + 0.5f) << 24;
+                q.tex = 0;
+                static const char* fx = getenv("SR2_PCCAR_FX");   // (testing: the sprites' flags)
+                q.flags = fx ? uint32_t(strtoul(fx, nullptr, 16)) : R3D_CAR | R3D_TEXTURED | R3D_OWN_TEXTURE | R3D_LUMINOUS | R3D_ALPHA_TEST | R3D_SMOOTH_U | R3D_SMOOTH_V;
+                q.shade = 0;
+                q.fog = 0;
+                q.spec = 0.0f;
+                q.replace = slot;
+                const uint64_t key = instance | (uint64_t(drawn) << 3);
+                trans_.push_back(q);
+                trans_keys_.push_back((key | (1ull << 31)) | uint64_t(k % 3));
+                if (k % 3 == 2) drawn++;
+            }
+        };
+        const float lamp = std::clamp((brake - 0.15f) / 0.5f, 0.0f, 1.0f);
+        for (const auto& l : pc_lights_) {   // (the lamps: a red halo, flat to the back and to the sides, a little behind the glass)
+            const float c[3] = {l[1], l[2], l[3] + (l[3] < 0 ? -0.04f : 0.04f)};
+            quad(c, 0, l[0] * 2.4f, 0x1824FF, 0.85f * lamp, pc_car_slot_[7]);
+            quad(c, 2, l[0] * 1.6f, 0x1824FF, 0.45f * lamp, pc_car_slot_[7]);
+        }
+        float strongest = 0.0f;
+        for (size_t e = 0; e < pc_exhaust_.size(); e++) {
+            const float s = pops[e];
+            if (s <= 0.02f) continue;
+            strongest = std::max(strongest, s);
+            const auto& x = pc_exhaust_[e];
+            const float size = x[0] * (0.3f + 0.45f * s), dir = x[3] < 0 ? -1.0f : 1.0f;
+            const float c[3] = {x[1], x[2], x[3] + dir * 0.3f * size};   // (the fireball sits a little behind the pipe)
+            for (int plane = 0; plane < 3; plane++) quad(c, plane, size, 0xFFFFFF, std::min(0.95f, s * 1.4f), pc_car_slot_[6]);
+            // the light of it: an orange glow over the car's back, and on the road behind it (flat, at the ground: 0.285 under the arcade's origin)
+            const float cg[3] = {x[1], x[2] + 0.1f, x[3] + dir * 0.5f};
+            quad(cg, 0, size * 2.6f, 0x288AFF, 0.55f * s, pc_car_slot_[7]);
+            const float cr[3] = {x[1], -0.27f, x[3] + dir * 1.6f};
+            quad(cr, 1, size * 6.0f, 0xFF7A20, 0.6f * s, pc_car_slot_[7]);
+        }
+    }
+    return drawn;
+}
+
 void R3DSceneBuilder::model(uint32_t addr, const Mat& m, const Attribs& a) {
     if (a.alpha <= 0) return;
+    if (g_pc_car_choice.load() != pc_car_loaded_) sync_pc_car();
+    const bool pc_car = !pc_car_parts_.empty() && (addr & 0xFFFFFF) >= 0x100000;
+    if (!pc_car_parts_.empty() && !in_probe_ && pc_car_hidden(addr & 0xFFFFFF)) {
+        const uint32_t at = addr & 0xFFFFFF;
+        if (at == 0x0025C6 || at == 0x003CB7 || at == 0x003F45) {   // (the glass: its picture and how it scrolls, taken and not drawn)
+            const size_t o0 = opaque_.size(), t0 = trans_.size();
+            in_probe_ = true;
+            model(addr, m, a);
+            in_probe_ = false;
+            GlassProbe g;
+            bool first = true;
+            for (int pass = 0; pass < 2; pass++) {
+                const auto& list = pass ? trans_ : opaque_;
+                for (size_t i = pass ? t0 : o0; i < list.size(); i++) {
+                    const R3DVertex& x = list[i];
+                    if (first) { g.tex = x.tex; g.flags = x.flags; g.color = x.color; g.umin = g.umax = x.uv[0]; g.vmin = g.vmax = x.uv[1]; first = false; }
+                    g.umin = std::min(g.umin, x.uv[0]); g.umax = std::max(g.umax, x.uv[0]);
+                    g.vmin = std::min(g.vmin, x.uv[1]); g.vmax = std::max(g.vmax, x.uv[1]);
+                    g.usum += x.uv[0]; g.vsum += x.uv[1]; g.n++;
+                }
+            }
+            opaque_.resize(o0); opaque_keys_.resize(o0); trans_.resize(t0); trans_keys_.resize(t0);
+            if (g.n) {
+                glass_probe_[at] = g;
+                static int cnt = 0;
+                if (getenv("SR2_GLASSLOG") && (cnt++ % 40) == 0)
+                    printf("[glass] %06x tex %08x flags %08x col %08x n %d uv u %.3f..%.3f (mean %.3f) v %.3f..%.3f (mean %.3f)\n", at, g.tex, g.flags, g.color,
+                           g.n, g.umin, g.umax, g.usum / g.n, g.vmin, g.vmax, g.vsum / g.n);
+            }
+        }
+        return;
+    }
+    if (pc_car && (addr & 0xFFFFFF) == PC_CAR_BODY) { pc_body_m_ = m; pc_body_seen_ = true; }
+    const int pc_kind = !pc_car ? -1 : (addr & 0xFFFFFF) == PC_CAR_BODY ? 0 : (addr & 0xFFFFFF) == PC_CAR_WHEEL_L ? 1 : (addr & 0xFFFFFF) == PC_CAR_WHEEL_R ? 2 : -1;
     // Rotation part used for normals; normals are divided by the model scale
     float inv_scale = a.model_scale != 0 ? 1.0f / a.model_scale : 1.0f;
     uint32_t end = (addr & 0xFFFFFF) < 0x100000 ? 0x100000 : 0x1000000;
@@ -1924,7 +2372,8 @@ void R3DSceneBuilder::model(uint32_t addr, const Mat& m, const Attribs& a) {
     const bool own = own_pictures_ && (addr & 0xFFFFFF) >= std::max<uint32_t>(own_from_, 0x100000);
     uint32_t opaque_from = uint32_t(opaque_.size()), trans_from = uint32_t(trans_.size()), back_from = uint32_t(backs_.size());
 
-    for (int guard = 0; guard < 65536; guard++) {
+    if (pc_kind >= 0) drawn = pc_car_emit(pc_kind, m, a, instance);
+    for (int guard = 0; guard < (pc_kind >= 0 ? 0 : 65536); guard++) {
         uint32_t h[7];
         for (int i = 0; i < 7; i++) h[i] = model_word(addr + i);
         if (h[6] == 0) break;
@@ -2026,11 +2475,13 @@ void R3DSceneBuilder::model(uint32_t addr, const Mat& m, const Attribs& a) {
                     flags |= R3D_LOD_FADE | uint32_t(std::lround(std::clamp(a.shadow, 0.0f, 1.0f) * 63.0f)) << R3D_LOD_SHADOW_SHIFT;
                 uint32_t own_slot = 0;
                 if (own && textured) {
-                    auto pic = own_textures_.find(tex);
+                    const uint32_t at = start_addr & 0xFFFFFF;
+                    const uint64_t set = at >= own2_from_ ? 1 + (at - own2_from_) / own2_step_ : 0;
+                    auto pic = own_textures_.find(set << 32 | tex);
                     if (pic != own_textures_.end())
                         own_slot = own_pictures_->own_picture(pic->second.file, pic->second.top, pic->second.bottom, pic->second.flip,
                                                                pic->second.over);
-                    if (own_seen_.insert(tex).second)
+                    if (own_seen_.insert(uint32_t(tex ^ set << 24)).second)
                         printf("[r3d] own model %06x: texture %08x %s\n", start_addr & 0xFFFFFF, tex,
                                own_slot ? "-> own picture" : pic != own_textures_.end() ? "(own picture missing)" : "(the game's)");
                     if (own_slot) flags |= R3D_OWN_TEXTURE;

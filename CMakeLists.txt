@@ -206,6 +206,7 @@ add_library(sr2_video STATIC
     src/video/ui_overlay.cpp
     src/video/r3d_state.cpp
     src/video/r3d_scene.cpp
+    src/video/pc_scene.cpp
     src/video/r3d_screen.cpp
     src/video/r3d_dust.cpp
     src/video/r3d_world.cpp
@@ -239,6 +240,7 @@ add_executable(SegaRally2 WIN32
     src/runtime/app.cpp
     src/runtime/scene_record.cpp
     src/runtime/app_files.cpp
+    src/runtime/tenyear_import.cpp
     src/runtime/app_input.cpp
     src/runtime/settings_bridge.cpp
     src/runtime/eeprom.cpp
@@ -256,6 +258,7 @@ add_executable(SegaRally2 WIN32
     src/runtime/telemetry.cpp
     src/runtime/telemetry_ogs.cpp
     src/runtime/game_hooks.cpp
+    src/runtime/pc_track.cpp
     src/runtime/achievements_csv.cpp
     src/ui/achievement_toast.cpp
     src/runtime/options.cpp
@@ -270,6 +273,7 @@ add_executable(SegaRally2 WIN32
     ${MUSASHI_DIR}/m68kcpu.c
     ${MUSASHI_DIR}/softfloat/softfloat.c
     src/audio/audio_out.cpp
+    src/audio/navi_voice.cpp
     src/audio/audio_stream.cpp
     src/audio/scsp.cpp
     src/audio/sound_board.cpp

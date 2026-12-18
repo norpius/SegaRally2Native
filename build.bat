@@ -23,6 +23,8 @@ if not exist "%ZIP%" goto no_rom
 echo [1/5] Extracting the ROM
 %BUILD_PY% tools\romtool.py "%ZIP%" data || goto fail
 :rom_ok
+rem (the Python the game runs to import the PC version's tracks and cars: tools\tenyear)
+>tools\tenyear\python.txt echo %BUILD_PY%
 echo [2/5] Recompiling the PowerPC code
 %BUILD_PY% tools\recomp.py data\crom.bin build\gen || goto fail
 rem NVIDIA DLSS SDK (not in the repository): fetched from NVIDIA's GitHub the first

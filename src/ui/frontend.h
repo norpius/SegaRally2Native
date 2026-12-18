@@ -25,7 +25,7 @@
 
 class Frontend {
 public:
-    enum class Screen { None, Splash, Main, Options, Pause, Records, Debug, Play };
+    enum class Screen { None, Splash, Main, Options, Pause, Records, Debug, Play, YearTracks };
     enum class Action { None, StartArcade, Resume, Quit, ToggleFullscreen, SettingsChanged,
                         QuitToMenu, StartDebug, DisplayChanged, Restart,
                         WheelRow, WheelCancel, WheelChoose, WheelClear,
@@ -136,9 +136,13 @@ public:
     // DEBUG (testing): a practice race of any course with any car. StartDebug
     // reads debug_choice = course | car << 4 | transmission << 8 (runtime.cpp, debug_jump_frame)
     int debug_choice = -1;
+    // With it, the PC track (pc_track.h, in its order) the race is on, -1 a course of the arcade: PLAY > 10 YEAR
+    // CHAMPIONSHIP's race is DEBUG's jump (course 0, DESERT) with a track
+    int debug_pc_track = -1;
     // DEBUG: the race's time left held where it is (no TIME IS UP); app.cpp hands it
     // to the game thread every frame (runtime.cpp, debug_time_frame)
     bool debug_time_frozen = getenv("SR2_FREEZE_TIME") != nullptr;
+
 
     // RECORDS screen (runtime/stats.h): the window keeps this copy up to date while it is open
     StatsView records;
@@ -158,14 +162,16 @@ public:
 private:
     enum Id {
         PLAY, OPTIONS, QUIT, BACK, RESUME, SETTINGS, QUIT_TO_MENU, TABS,
-        RECORDS, ARCADE, GHOST, VERSUS,   // ARCADE, GHOST, VERSUS: PLAY's page
+        RECORDS, ARCADE, GHOST, VERSUS,
+        YEARS, YEAR_TRACK, YEAR_CAR, YEAR_GEARS,   // 10 YEAR CHAMPIONSHIP: PLAY's entry, the track, the car and the gears
+          // ARCADE, GHOST, VERSUS: PLAY's page
         PAUSE_CREDIT, PAUSE_QUIT, PAUSE_RESTORE, PC_EDITION,   // ARCADE ORIGINAL's pause: FREE PLAY / COIN, QUIT GAME,
                                                                // RESTORE ORIGINAL, BACK TO PC EDITION
         REC_ROW,                  // a row of RECORDS (nothing to change)
         DEBUG, DEBUG_COURSE, DEBUG_CAR, DEBUG_GEARS, DEBUG_TIME, DEBUG_GO,
         OPT_QUALITY,   // (no row: the first of the option ids, the ones >= it are options)
         OPT_DISPLAY, OPT_VOLUME, OPT_MUSIC, OPT_SPEAKERS, OPT_REAR, OPT_SAMPLES, OPT_AA, OPT_HAZE, OPT_BLOOM, OPT_AO, OPT_SUN, OPT_SHADOWS, OPT_CAR_PROBES, OPT_CAR_SHADOWS, OPT_HDR, OPT_SHARPEN, OPT_HUD, OPT_LIVERIES,
-        OPT_SAT, OPT_GAMMA, OPT_MOTION, OPT_VIBRATION, OPT_RT, OPT_MENU_MUSIC, OPT_REFLECT, OPT_GI, OPT_DUST, OPT_OBJECTS, OPT_TELEMETRY, OPT_TELEMETRY_FORMAT, OPT_SYNC_MONITOR,
+        OPT_SAT, OPT_GAMMA, OPT_MOTION, OPT_VIBRATION, OPT_RT, OPT_MENU_MUSIC, OPT_NAVIGATOR, OPT_REFLECT, OPT_GI, OPT_DUST, OPT_OBJECTS, OPT_TELEMETRY, OPT_TELEMETRY_FORMAT, OPT_SYNC_MONITOR,
         OPT_CONNECTED, OPT_TRIGGERS, OPT_PROMPTS, OPT_STICK_DEAD, OPT_STEER_SENS, OPT_TRIGGER_DEAD, OPT_TRIGGER_SENS, OPT_RESOLUTION, OPT_SCALE, OPT_VSYNC, OPT_MAXFPS, OPT_BGFPS,
         OPT_EXPERIENCE, OPT_ASPECT, OPT_ARCADE_ASPECT, OPT_HUD_AREA,
         OPT_BIND,    // CONTROLS: one row per bind_lines entry (Item::index)
@@ -374,6 +380,23 @@ private:
     static const OptionTab OPTION_TABS[];   // frontend.cpp: where each option goes
     void set_tab(int t);
     int tab_ = 0;   // open tab of the settings, or of the records
+    // 10 YEAR CHAMPIONSHIP: the PC tracks by group (year_load: from tracks/<name>/stage, "1_2" is group 1, stage 2)
+    struct YearTrack {
+        int index, group, sub;   // index: in pc_track.h's order
+        std::wstring name, stage;
+    };
+    std::vector<YearTrack> year_tracks_;
+    std::map<int, std::wstring> year_group_names_;   // tracks/groups.txt: "<group> <NAME>" a line
+    int year_car_ = 0, year_gears_ = 0;
+    int year_track_ = 0;   // the track chosen, counted in year_tracks_ (TRACK, changed with left and right)
+    void year_load();
+    void year_turn(int dir);   // TRACK: the next or previous one
+    Picture year_car_frame_;   // the chosen car's photo
+    bool year_turning_ = false;
+    int year_car_sheet_of_ = -1, year_car_frame_of_ = -1;
+    Picture year_card_;        // the card picture of the track year_card_of_, in the left of the list
+    int year_card_of_ = -1;
+    void draw_year_card(const std::vector<Item>& list);
     // DEBUG: the race chosen (indexes into DEBUG_COURSES / DEBUG_CARS in frontend.cpp), kept while the game runs
     int debug_course_ = 0, debug_car_ = 0, debug_gears_ = 0;
     // The tab row of the screen on: settings tabs, or ACHIEVEMENTS / STATS

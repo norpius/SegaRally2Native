@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cwctype>
 #include <ctime>
+#include <functional>
 #include <initializer_list>
 
 #include <shellapi.h>
@@ -16,6 +17,7 @@
 
 #include "ui_draw.h"
 #include "../common/clock.h"
+#include "../video/pc_track.h"
 
 namespace {
 
@@ -142,7 +144,7 @@ const Frontend::OptionTab Frontend::OPTION_TABS[] = {
     {OPT_RT, LIGHTING_TAB, L"RAY TRACING"}, {OPT_REFLECT, LIGHTING_TAB}, {OPT_GI, LIGHTING_TAB},
     {OPT_OBJECTS, LIGHTING_TAB, L"WORLD"},
     {OPT_DUST, LIGHTING_TAB, L"ARCADE ART"}, {OPT_HUD, LIGHTING_TAB}, {OPT_LIVERIES, LIGHTING_TAB},
-    {OPT_VOLUME, AUDIO_TAB, L"VOLUME"}, {OPT_MUSIC, AUDIO_TAB}, {OPT_MENU_MUSIC, AUDIO_TAB},
+    {OPT_VOLUME, AUDIO_TAB, L"VOLUME"}, {OPT_MUSIC, AUDIO_TAB}, {OPT_MENU_MUSIC, AUDIO_TAB}, {OPT_NAVIGATOR, AUDIO_TAB},
     {OPT_SPEAKERS, AUDIO_TAB, L"SOUND"}, {OPT_REAR, AUDIO_TAB}, {OPT_SAMPLES, AUDIO_TAB},
     {OPT_CONNECTED, CONTROLS_TAB, L"DEVICES"},
     {OPT_BIND, CONTROLS_TAB, L"KEYS"},   // (its heading: bind_lines' group, KEYBOARD KEYS or GAMEPAD BUTTONS)
@@ -196,6 +198,12 @@ const DebugPick DEBUG_CARS[] = {{2, L"FORD ESCORT"},   {3, L"SUBARU IMPREZA"}, {
                                 {7, L"LANCIA DELTA"},  {6, L"TOYOTA CELICA"}};
 constexpr int DEBUG_COURSE_COUNT = int(sizeof(DEBUG_COURSES) / sizeof(DEBUG_COURSES[0]));
 constexpr int DEBUG_CAR_COUNT = int(sizeof(DEBUG_CARS) / sizeof(DEBUG_CARS[0]));
+// The CAR choice of the 10 Year menu: the imported cars (cars/), the Impreza under each (the game's physics and sound
+// are its own). With none imported, the Impreza alone. pc_car_of: 0 the arcade's Impreza, n the n-th imported car
+constexpr int YEAR_CAR_UNDER = 3;   // (DEBUG_CARS' index of the Impreza)
+inline int year_car_total() { return std::max(pc_car_count(), 1); }
+inline int pc_car_of(int i) { return pc_car_count() ? i + 1 : 0; }
+inline std::wstring year_car_name(int i) { return pc_car_count() ? pc_car_name(pc_car_of(i)) : std::wstring(L"SUBARU IMPREZA"); }
 }  // namespace
 
 std::vector<Frontend::Item> Frontend::items() const {
@@ -224,6 +232,8 @@ std::vector<Frontend::Item> Frontend::items() const {
     }
     case Screen::Play:
         return {{ARCADE, L"ARCADE CLASSIC", L"", L"The original arcade game"},
+                {YEARS, L"10 YEAR CHAMPIONSHIP", pc_track_count() ? L"" : L"NONE YET",
+                 L"The tracks of the PC version", pc_track_count() > 0},
                 {VERSUS, L"2 PLAYERS", L"EXPERIMENTAL", L"Split screen on this PC: the arcade's link play, a half of the screen each"},
                 {GHOST, L"GHOST RACE", L"COMING SOON", L"Race against your own best lap (coming soon)", false},
                 {BACK, L"BACK", L"", L"Return to the main menu"}};
@@ -236,6 +246,28 @@ std::vector<Frontend::Item> Frontend::items() const {
                  std::wstring(lr) + L": INFINITE stops the time left, so no race ends with TIME IS UP (PLAY too, until set back)"},
                 {DEBUG_GO, L"START RACE", L"", L"The game goes through its selects by itself, unseen, and the race starts"},
                 {BACK, L"BACK", L"", L"Return to the main menu"}};
+    }
+    case Screen::YearTracks: {
+        const wchar_t* lr = pad_prompts ? L"LEFT / RIGHT" : L"LEFT / RIGHT or ENTER";
+        std::vector<Item> list;
+        if (!year_tracks_.empty()) {   // one row, every track turned in it like the cars (by group, then stage)
+            const int n = int(year_tracks_.size()), at = year_track_ % n;
+            const YearTrack& t = year_tracks_[size_t(at)];
+            const auto named = year_group_names_.find(t.group);
+            std::wstring code = t.stage;
+            for (wchar_t& c : code) c = c == L'_' ? L'-' : c;
+            wchar_t best[40] = L"";
+            if (const uint32_t ticks = pc_track_best(t.index))
+                swprintf(best, 40, L"BEST %u:%02u.%02u  -  ", ticks / 360000, ticks / 6000 % 60, ticks / 60 % 100);
+            const std::wstring hint = best + std::to_wstring(at + 1) + L" / " + std::to_wstring(n) + L"   " +
+                                      (named != year_group_names_.end() ? named->second + L"  " : L"") + code + L":  LEFT / RIGHT changes the track, " +
+                                      (pad_prompts ? L"A" : L"ENTER") + L" starts the race";
+            list.push_back({YEAR_TRACK, L"TRACK", t.name, hint, true, t.index});
+        }
+        list.push_back({YEAR_CAR, L"CAR", year_car_name(year_car_), std::wstring(lr) + L" changes the car"});
+        list.push_back({YEAR_GEARS, L"GEARS", year_gears_ ? L"MANUAL" : L"AUTOMATIC", std::wstring(lr) + L" changes the transmission"});
+        list.push_back({BACK, L"BACK", L"", L"Return to PLAY"});
+        return list;
     }
     case Screen::Pause:
         if (arcade)   // ARCADE ORIGINAL: no main menu to go back to; its own entries last, as a group (draw_side_menu)
@@ -345,6 +377,8 @@ std::vector<Frontend::Item> Frontend::items() const {
                  !settings.sync_monitor},
                 {OPT_VOLUME, L"EFFECTS", std::to_wstring(settings.volume), L"Volume of the sound effects and voices"},
                 {OPT_MUSIC, L"MUSIC", std::to_wstring(settings.music), L"Volume of the music"},
+                {OPT_NAVIGATOR, L"NAVIGATOR", settings.navigator == 0 ? L"ARCADE" : settings.navigator == 1 ? L"10 YEAR  MALE" : L"10 YEAR  FEMALE",
+                 L"Who reads the pace notes on the 10 YEAR tracks (the arcade tracks keep their own voice)"},
                 {OPT_MENU_MUSIC, L"MENU MUSIC", on_off(settings.menu_music),
                  L"The game's Main Title in the menus, at the music volume (or your own third_party/menu/music.mp3)"},
                 {OPT_SPEAKERS, L"SPEAKERS", SPEAKERS[settings.speakers], SPEAKER_HINTS[settings.speakers]},
@@ -466,6 +500,73 @@ std::vector<Frontend::Item> Frontend::items() const {
     }
 }
 
+// The PC tracks by group and stage, from their folders' "stage" files (a folder without one: group 0)
+void Frontend::year_load() {
+    year_tracks_.clear();
+    year_group_names_.clear();
+    if (FILE* f = fopen("tracks/groups.txt", "r")) {   // a name for each group: "<number> <NAME>", # for a comment
+        char line[200];
+        while (fgets(line, sizeof line, f)) {
+            int g = 0, at = 0;
+            if (line[0] == '#' || sscanf(line, "%d %n", &g, &at) < 1 || !g) continue;
+            std::string name = line + at;
+            while (!name.empty() && (name.back() == '\n' || name.back() == '\r' || name.back() == ' ')) name.pop_back();
+            if (!name.empty()) year_group_names_[g] = std::wstring(name.begin(), name.end());
+        }
+        fclose(f);
+    }
+    for (int i = 0; i < pc_track_count(); i++) {
+        const std::string code = pc_track_stage(i), name = pc_track_name(i);
+        int group = 0, sub = 0;
+        sscanf(code.c_str(), "%d_%d", &group, &sub);
+        year_tracks_.push_back({i, group, sub, std::wstring(name.begin(), name.end()), std::wstring(code.begin(), code.end())});
+    }
+    std::sort(year_tracks_.begin(), year_tracks_.end(), [](const YearTrack& a, const YearTrack& b) {
+        return a.group != b.group ? a.group < b.group : a.sub != b.sub ? a.sub < b.sub : a.index < b.index;
+    });
+}
+
+// The chosen track's card (tracks/<name>/card.png: its picture and name) at the left, as the arcade shows them
+void Frontend::draw_year_card(const std::vector<Item>& list) {
+    auto U = [&](float v) { return int(v * u_ + 0.5f); };
+    int want = year_card_of_;
+    const bool car_on = selected_ >= 0 && selected_ < int(list.size()) && (list[selected_].id == YEAR_CAR || list[selected_].id == YEAR_GEARS);
+    if (selected_ >= 0 && selected_ < int(list.size()) && list[selected_].id == YEAR_TRACK) want = list[selected_].index;
+    if (want < 0)
+        for (const Item& it : list)
+            if (it.id == YEAR_TRACK) { want = it.index; break; }
+    if (want < 0) return;
+    if (want != year_card_of_ || year_card_.px.empty()) {
+        year_card_of_ = want;
+        year_card_ = {};
+        const std::string path = pc_track_dir(want) + "/card.png";
+        load_image(std::wstring(path.begin(), path.end()), year_card_.px, year_card_.w, year_card_.h);
+    }
+    if (year_card_.w <= 0) return;
+    const Picture* shown = &year_card_;
+    if (car_on) {   // CAR, GEARS: the chosen car's photo (cars/<NAME>/preview.jpg)
+        const int key = year_car_;
+        if (key != year_car_sheet_of_) {
+            year_car_sheet_of_ = key;
+            year_car_frame_ = {};
+            if (const int pc = pc_car_of(key)) {
+                const std::string path = pc_car_dir(pc) + "/preview.jpg";
+                load_image(std::wstring(path.begin(), path.end()), year_car_frame_.px, year_car_frame_.w, year_car_frame_.h);
+            }
+        }
+        if (year_car_frame_.w > 0) shown = &year_car_frame_;
+    }
+    const int bw = U(640), bh = bw * shown->h / shown->w;
+    const int x0 = U(80), y0 = std::max(U(60), (h_ - bh) / 2 - U(30));
+    fill(x0 - U(10), y0 - U(10), x0 + bw + U(10), y0 + bh + U(10), 0x0A0E18, 0.85f);
+    picture(*shown, x0, y0, x0 + bw, y0 + bh);
+    if (car_on) {   // (the name under it)
+        const std::wstring name = year_car_name(year_car_);
+        text(TITLE, U(46), name, x0 + bw / 2, y0 + bh + U(26), 1, {GOLD_TOP, GOLD_BOTTOM, EDGE, U(2), 1, U(3)});
+    }
+    frame(x0 - U(10), y0 - U(10), x0 + bw + U(10), y0 + bh + U(10), std::max(1, U(2)), SABER, 0.7f);
+}
+
 void Frontend::open_splash() {
     if (video_.is_open() && settings.splash) {
         open(Screen::Splash);
@@ -543,6 +644,12 @@ void Frontend::select(int index) {
 // dlss_available; FXAA only on one that cannot: with DLSS there it would only be worse and slower)
 static const int AA_ORDER[8] = {2, 7, 0, 1, 3, 4, 5, 6};
 
+void Frontend::year_turn(int dir) {
+    const int n = int(year_tracks_.size());
+    if (n > 0) year_track_ = (year_track_ % n + dir + n) % n;
+    dirty_ = true;
+}
+
 void Frontend::activate(const Item& it, int dir) {
     dirty_ = true;
     switch (it.id) {
@@ -573,6 +680,17 @@ void Frontend::activate(const Item& it, int dir) {
     case OPT_ARCADE_ASPECT: arcade_side().aspect = (arcade_side().aspect + dir + 5) % 5; push(Action::SettingsChanged); break;
     case GHOST: break;                               // coming soon
     case VERSUS: push(Action::StartVersus); break;   // the game starts again as two linked copies (app.cpp)
+    case YEARS:
+        year_load();
+        slide_to(Screen::YearTracks, 0);
+        break;
+    case YEAR_CAR: year_car_ = (year_car_ + dir + year_car_total()) % year_car_total(); break;
+    case YEAR_GEARS: year_gears_ ^= 1; break;
+    case YEAR_TRACK:   // the race: DEBUG's jump (DESERT's card, the PC track given with it)
+        debug_choice = YEAR_CAR_UNDER << 4 | year_gears_ << 8 | pc_car_of(year_car_) << 12;
+        debug_pc_track = it.index;
+        push(Action::StartDebug);
+        break;
     case OPTIONS: options_from_pause_ = false; tab_ = versus ? int(EXPERIENCE_TAB) + 1 : 0; open(Screen::Options); selected_ = 1; break;
     case RECORDS: tab_ = 0; open(Screen::Records); selected_ = 1; break;
     case REC_ROW: break;   // a record: nothing to change
@@ -585,6 +703,7 @@ void Frontend::activate(const Item& it, int dir) {
     case DEBUG_TIME: debug_time_frozen = !debug_time_frozen; break;
     case DEBUG_GO:
         debug_choice = DEBUG_COURSES[debug_course_].index | DEBUG_CARS[debug_car_].index << 4 | debug_gears_ << 8;
+        debug_pc_track = -1;
         push(Action::StartDebug);
         break;
     case BACK: back(); break;
@@ -647,6 +766,7 @@ void Frontend::activate(const Item& it, int dir) {
     case OPT_TELEMETRY: settings.telemetry = !settings.telemetry; push(Action::SettingsChanged); break;
     case OPT_TELEMETRY_FORMAT: settings.telemetry_format = (settings.telemetry_format + 1) % 2; push(Action::SettingsChanged); break;
     case OPT_MENU_MUSIC: settings.menu_music = !settings.menu_music; push(Action::SettingsChanged); break;
+    case OPT_NAVIGATOR: settings.navigator = (settings.navigator + dir + 3) % 3; push(Action::SettingsChanged); break;
     case OPT_SPEAKERS: settings.speakers = (settings.speakers + dir + 3) % 3; push(Action::SettingsChanged); break;
     case OPT_REAR: settings.rear_boost = (settings.rear_boost + 3 * dir + 15) % 15; push(Action::SettingsChanged); break;
     case OPT_SAMPLES: settings.cubic_samples = !settings.cubic_samples; push(Action::SettingsChanged); break;
@@ -771,6 +891,7 @@ void Frontend::back() {
     case Screen::Records: open(Screen::Main); selected_ = index_of(RECORDS); break;
     case Screen::Debug: open(Screen::Main); selected_ = index_of(DEBUG); break;
     case Screen::Play: slide_to(Screen::Main, 0); break;   // PLAY chosen
+    case Screen::YearTracks: slide_to(Screen::Play, 1); break;   // (on 10 YEAR CHAMPIONSHIP, PLAY's second row)
     case Screen::Pause: push(Action::Resume); break;
     case Screen::Main: selected_ = index_of(QUIT); dirty_ = true; break;
     default: break;
@@ -823,6 +944,7 @@ bool Frontend::key(int vk) {
         return true;
     bool option_row = selected_ < n && (list[selected_].id >= OPT_QUALITY || list[selected_].id == DEBUG_COURSE ||
                                         list[selected_].id == DEBUG_CAR || list[selected_].id == DEBUG_GEARS ||
+                                        list[selected_].id == YEAR_CAR || list[selected_].id == YEAR_GEARS ||
                                         list[selected_].id == DEBUG_TIME || list[selected_].id == PAUSE_CREDIT);
     bool tabs_row = selected_ < n && list[selected_].id == TABS;
     if (screen_ == Screen::Options && (vk == VK_DELETE || vk == 'G') && selected_ < n && list[selected_].id == OPT_WHEEL) {
@@ -859,10 +981,12 @@ bool Frontend::key(int vk) {
     case VK_DOWN: case 'S': select((selected_ + 1) % n); return true;
     case VK_LEFT: case 'A':
         if (tabs_row) set_tab(tab_ - 1);
+        else if (selected_ < n && list[selected_].id == YEAR_TRACK) year_turn(-1);
         else if (option_row) activate(list[selected_], -1);
         return true;
     case VK_RIGHT: case 'D':
         if (tabs_row) set_tab(tab_ + 1);
+        else if (selected_ < n && list[selected_].id == YEAR_TRACK) year_turn(+1);
         else if (option_row) activate(list[selected_], +1);
         return true;
     case VK_RETURN: case VK_SPACE:
@@ -957,6 +1081,14 @@ void Frontend::click(int x, int y) {
     if (dir == 0 && screen_ == Screen::Options && list[hovered_].id > OPT_QUALITY) {
         select(hovered_);
         if (open_drop(list[hovered_].id)) return;
+    }
+    if (list[hovered_].id == YEAR_TRACK && dir != 0) {   // its arrows turn the track; a click on the rest of the row starts the race
+        const ValueArea& v = values_[size_t(hovered_)];
+        if (dir < 0 || x < v.right + (v.value - v.left)) {
+            year_turn(dir);
+            return;
+        }
+        dir = 0;
     }
     wrap_ = dir == 0;
     activate(list[hovered_], dir == 0 ? +1 : dir);
@@ -1317,6 +1449,7 @@ bool Frontend::first_value(Id id) {
     case OPT_VOLUME: s.volume = 0; break;
     case OPT_MUSIC: s.music = 0; break;
     case OPT_MENU_MUSIC: s.menu_music = true; break;
+    case OPT_NAVIGATOR: s.navigator = 1; break;
     case OPT_SPEAKERS: s.speakers = 0; break;
     case OPT_REAR: s.rear_boost = 0; break;
     case OPT_SAMPLES: s.cubic_samples = true; break;
@@ -2095,7 +2228,7 @@ void Frontend::draw_side_menu(const std::vector<Item>& list) {
         text(TITLE, U(64), L"PAUSED", tx, y0 - U(6), 2, {GOLD_TOP, GOLD_BOTTOM, EDGE, U(3), 1, U(4)});
         y0 += U(84);
     }
-    const wchar_t* sub = screen_ == Screen::Debug ? L"DEBUG:  PRACTICE RACE" : nullptr;
+    const wchar_t* sub = screen_ == Screen::Debug ? L"DEBUG:  PRACTICE RACE" : screen_ == Screen::YearTracks ? L"10 YEAR CHAMPIONSHIP:  PRACTICE" : nullptr;
     if (sub) {
         text(MONO, U(24), sub, tx, y0, 2, Style{0xFF8A7A, 0xD8402E});
         y0 += U(50);
@@ -2190,15 +2323,18 @@ void Frontend::draw_side_menu(const std::vector<Item>& list) {
         int tw = text(TITLE, px, it.label, ix, ty, 2, st);
         if (sel && on_main && it.enabled && !gliding_)   // a chevron before the chosen one, once the ribbon is there
             triangle(ix - tw - U(28), y + sp / 2, U(22), +1, 0xFFE08A, 0.95f);
-        if (!it.value.empty() && (screen_ == Screen::Debug || it.id == PAUSE_CREDIT)) {   // choices: between arrows, left of the name
+        int arrow_left = -1, arrow_right = -1;
+        if (!it.value.empty() && (screen_ == Screen::Debug || it.id == PAUSE_CREDIT || it.id == YEAR_TRACK || it.id == YEAR_CAR || it.id == YEAR_GEARS)) {   // choices: between arrows, left of the name
             int vx = ix - tw - U(40), vy = y + sp / 2;
             triangle(vx, vy, U(18), +1, sel ? 0xFFE08A : 0xB0B8C8, 0.9f);
             int vw = text(ITEM, U(30), it.value, vx - U(22), vy - U(19), 2, {GOLD_TOP, GOLD_BOTTOM, EDGE, U(2)});
             triangle(vx - U(44) - vw, vy, U(18), -1, sel ? 0xFFE08A : 0xB0B8C8, 0.9f);
+            arrow_left = vx - U(44) - vw, arrow_right = vx;
         } else if (!it.value.empty())   // e.g. COMING SOON
             text(MONO, U(20), it.value, ix - tw - U(sel && on_main ? 40.0f : 28.0f), y + sp / 2 - U(12), 2, {0x7FB0D8, 0x6090B8});
         hit_.push_back({band0, y, band1, y + sp});
-        values_.push_back({-1, 0, 0});
+        if (it.id == YEAR_TRACK && arrow_left >= 0) values_.push_back({arrow_left - U(20), arrow_left + U(20), arrow_right - U(20)});
+        else values_.push_back({-1, 0, 0});
         y += sp;
         if (sel) {   // its description right under it, the entries below move down
             y += U(4);
@@ -3097,6 +3233,7 @@ bool Frontend::draw(int w, int h, std::vector<uint32_t>& out) {
     }
     if (!dirty_ && w == w_ && h == h_ && out.size() == size_t(w) * h) return false;
     gliding_ = false;
+    year_turning_ = false;
     if (w != w_ || h != h_) {
         w_ = w;
         h_ = h;
@@ -3171,9 +3308,10 @@ bool Frontend::draw(int w, int h, std::vector<uint32_t>& out) {
         shade_backdrop();   // the main menu's shade and logo
     }
     draw_side_menu(list);
+    if (screen_ == Screen::YearTracks) draw_year_card(list);
     if (setup_open_ && screen_ == Screen::Play) draw_setup();
     if (restart_open_ && screen_ == Screen::Pause) draw_restart();
-    dirty_ = slide_from_ >= 0 || gliding_;   // moving: drawn again every refresh
+    dirty_ = slide_from_ >= 0 || gliding_ || year_turning_;   // moving: drawn again every refresh
     fade_in();
     return true;
 }

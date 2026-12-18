@@ -32,7 +32,10 @@
 
 #include "disk_writer.h"
 #include "game_hooks.h"
+#include "../audio/navi_voice.h"
 #include "game_ram.h"
+#include "../video/pc_track.h"
+#include "../video/image_io.h"
 #include "bindings.h"
 #include "gamepad.h"
 #include "inputs.h"
@@ -40,6 +43,7 @@
 #include "options.h"
 #include "ppc_rt.h"
 #include "rom_zip.h"
+#include "tenyear_import.h"
 #include "scene_record.h"
 #include "runtime.h"
 #include "stats.h"
@@ -701,6 +705,8 @@ static int scene_bench(const char* path, R3DSceneBuilder& builder, TexturePack* 
     return 0;
 }
 
+static double g_replay_speed_until = 0;   // a PC track's replay speed is shown until then
+
 int main(int argc, char** argv) {
     attach_parent_console();
     setvbuf(stdout, nullptr, _IONBF, 0);   // keep logs even if the process dies
@@ -843,6 +849,15 @@ int main(int argc, char** argv) {
     printf("Sega Rally 2 Native (%s)\n", g_opt.headless ? "no window" : "Vulkan window, 3D + 2D");
     {
         std::vector<uint8_t> program, samples, dsb_program, dsb_mpeg;
+        // (the PC version's tracks and cars, if the player's copy of it is there: before anything reads tracks/)
+        if (!g_opt.headless && g_opt.replay.empty() && !getenv("LW_BACKGROUND") && !getenv("SR2_AUTO")) {
+            wchar_t exe[MAX_PATH];
+            char folder[MAX_PATH * 3] = "";
+            if (GetModuleFileNameW(nullptr, exe, MAX_PATH)) WideCharToMultiByte(CP_ACP, 0, exe, -1, folder, sizeof folder, nullptr, nullptr);
+            std::string dir = folder;
+            dir.resize(dir.find_last_of("\\/") + 1);
+            tenyear_import_at_startup(getenv("SR2_ROM_ZIP") ? std::string(getenv("SR2_ROM_ZIP")) : g_opt.rom_zip, dir);
+        }
         if (!load_game_rom(program, samples, dsb_program, dsb_mpeg)) return 1;
         // The menus' music: a tune of the music board (stream kMenuTrack,
         // channel kMenuChannel), decoded once from the ROM into data/ (not
@@ -864,6 +879,8 @@ int main(int argc, char** argv) {
         }
         if (!g_opt.wav_path.empty()) g_sound.dump_wav(g_opt.wav_path.c_str());
         g_sound.set_volume(g_opt.volume);
+        navi_voice_set(ini.navigator == 2, g_opt.volume / 5.0f);   // (the PC tracks' navigator)
+        pc_navi_voice(ini.navigator);
         g_sound.set_music_gain(g_opt.music);
         Scsp::set_cubic(g_opt.cubic_samples);
         g_sound.set_rear_boost(g_opt.rear_boost);
@@ -1058,7 +1075,7 @@ int main(int argc, char** argv) {
     // pictures) and the layers below the 3D image (192-247; the backdrops of
     // SkyPack use 248-255). More pictures than slots reuse the oldest (pack2d.h)
     Pack2D pack2d, pack2d_back;
-    Pack2D::set_ram_reader([](uint32_t addr) { return rd32(addr); });   // their "when" lines
+    Pack2D::set_ram_reader([](uint32_t addr) { return addr == 0xFFFFFFF0 ? pc_track_id() : rd32(addr); });   // their "when" lines (FFFFFFF0: the PC track raced)
     pack2d.init("textures/2d", 1, 191);
     pack2d_back.init("textures/2d_back", 192, SkyPack::FIRST_SLOT - 1);
     static_assert(SkyPack::LAST_SLOT == Pack2D::MAX_SLOTS - 1, "the backdrops take the last slots");
@@ -1071,7 +1088,31 @@ int main(int argc, char** argv) {
     std::vector<int32_t> back_rows(SCREEN_H * 3), back_rows_prev(SCREEN_H * 3, -1);
     uint64_t back_rows_frame = ~0ull, shift_from = ~0ull, shift_to = ~0ull, built_from = ~0ull;
     TextHD text;   // menus, captions and score drawn from vector fonts
-    if ((g_opt.menu || !g_opt.classic_hud) && text.init("textures/text")) renderer.set_text_atlas(text);
+    // The imported cars' names for the race HUD (cars/<NAME>/hudname.png, tools/tenyear/auto/nome_hud.py): added to the
+    // text's atlas, HUD_NAME_CELLS slots a car; hud_names[n - 1]: car n's first slot, 0 none
+    constexpr int HUD_NAME_CELLS = 20;
+    std::vector<int> hud_names;
+    if ((g_opt.menu || !g_opt.classic_hud) && text.init("textures/text")) {
+        const int slot = text.atlas_w / TextHD::ATLAS_COLS;
+        for (int n = 1; n <= pc_car_count() && slot == 80; n++) {
+            int w = 0, h = 0;
+            std::vector<uint8_t> rgba;
+            hud_names.push_back(0);
+            if (!png_load(pc_car_dir(n) + "/hudname.png", w, h, rgba) || w != (HUD_NAME_CELLS * 8 + 2) * 8 || h != slot) continue;
+            const int first = text.atlas_h / slot * TextHD::ATLAS_COLS;
+            const int rows = (HUD_NAME_CELLS + TextHD::ATLAS_COLS - 1) / TextHD::ATLAS_COLS;
+            text.atlas_h += rows * slot;
+            text.atlas_rgba.resize(size_t(text.atlas_w) * text.atlas_h * 4, 0);
+            for (int i = 0; i < HUD_NAME_CELLS; i++) {
+                const int at = first + i, x = at % TextHD::ATLAS_COLS * slot, y = at / TextHD::ATLAS_COLS * slot;
+                for (int row = 0; row < slot; row++)   // (a cell every 64 pixels, its slot 8 wider on each side)
+                    memcpy(&text.atlas_rgba[(size_t(y + row) * text.atlas_w + x) * 4],
+                           &rgba[(size_t(row) * w + size_t(i) * 64) * 4], size_t(slot) * 4);
+            }
+            hud_names.back() = first;
+        }
+        renderer.set_text_atlas(text);
+    }
     boot_log("texture packs, HD text");
     presenter.pump_loading();
     std::atomic<bool> capture_2d{false};   // F12 / --shot: the next 2D composition is saved
@@ -1088,8 +1129,12 @@ int main(int argc, char** argv) {
     // over the picture (kept apart from the card art)
     builder.set_own_models(SR2_OWN_VROM);
     builder.set_own_pictures(&pack);
+    if (const char* pc_car = getenv("SR2_PCCAR"))   // an imported car in place of the Impreza, whatever the menu says (testing)
+        for (int n = 1; n <= pc_car_count(); n++)
+            if (pc_car_dir(n) == std::string("cars/") + pc_car) g_pc_car_choice = n;
     builder.own_texture(0x04F00100, {"res/forest/card.png", 0.0f, 2.0f / 3.0f, true, "res/forest/prototype.png"});
     builder.own_texture(0x02F80100, {"res/forest/card.png", 2.0f / 3.0f, 1.0f, true, "res/forest/prototype.png"});
+    // (the imported PC tracks' cards are no longer in SELECT COURSE: PLAY > 10 YEAR CHAMPIONSHIP draws them)
     // Debugging aid: SR2_SCENE_RECORD=file records the 3D scenes of the drive as
     // the game makes them (scene_record.h); SR2_SCENE_BENCH=file builds those
     // again one after another as fast as they go, nothing else running, and
@@ -1261,6 +1306,10 @@ int main(int argc, char** argv) {
             if (background && msg != WM_KEYDOWN) return msg == WM_MOUSEMOVE || msg == WM_LBUTTONDOWN ||
                                                          msg == WM_RBUTTONDOWN || msg == WM_MOUSEWHEEL;
             int x = GET_X_LPARAM(lp), y = GET_Y_LPARAM(lp);
+            if (!frontend.active() && msg == WM_KEYDOWN && rd32(0x22D624) == 3) {   // a PC track's end-of-race replay: , . (or - +) slower, faster
+                if (wp == VK_OEM_COMMA || wp == VK_SUBTRACT) pc_replay_speed_step(-1);
+                else if (wp == VK_OEM_PERIOD || wp == VK_ADD) pc_replay_speed_step(1);
+            }
             if (!frontend.active()) {   // in the game: Esc pauses
                 if (msg == WM_KEYDOWN && wp == VK_ESCAPE) {
                     frontend.open(Frontend::Screen::Pause);
@@ -1362,6 +1411,24 @@ int main(int argc, char** argv) {
                           .sky_coords = sky_on ? out.sky_coords.data() : nullptr,
                           .back_rows = back_rows.data()},
                          hd_text, sky_on ? &sky : nullptr);
+        // An imported car's name over the game's SUBARU IMPREZA (row 44, columns 46-59: one picture, slots in a row)
+        const int car = g_pc_car_choice.load();
+        if (hd_text && car >= 1 && car <= int(hud_names.size()) && hud_names[car - 1]) {
+            auto cell = [&](int x) { return &out.text_cells[44 * TextHD::ROW_TEXELS + x * TextHD::CELL_TEXELS]; };
+            auto slot_of = [](uint32_t c) { return int((c >> 16) & 0xFF) | int((c >> 8) & 0xFF) << 8; };
+            bool shown = true;
+            for (int x = 46; x < 60 && shown; x++)
+                shown = (cell(x)[0] >> 24) && slot_of(cell(x)[0]) == slot_of(cell(46)[0]) + x - 46;
+            if (shown) {
+                const uint32_t colours[3] = {cell(46)[1], cell(46)[2], cell(46)[3]};
+                for (int i = 0; i < HUD_NAME_CELLS; i++) {
+                    uint32_t* c = cell(60 - HUD_NAME_CELLS + i);
+                    const int s = hud_names[car - 1] + i;
+                    c[0] = 0xFF000000u | uint32_t(s & 0xFF) << 16 | uint32_t(s >> 8) << 8;
+                    memcpy(c + 1, colours, sizeof colours);
+                }
+            }
+        }
         // How far each row of the back layers scrolled since the previous
         // 2D frame composed, for drawing them in between (renderer.set_back_shift)
         {
@@ -1471,8 +1538,19 @@ int main(int argc, char** argv) {
         renderer.set_sr2_hud_splits(l.hud_splits);
         renderer.set_sr2_hud_over_picture(l.hud_over_picture);
         renderer.set_overlay_brightness(l.overlay_brightness);
-        renderer.set_text_cells(l.text_cells.data());
-        renderer.set_layers(l.back.data(), l.front.data());
+        if (pc_track_replay()) {
+            // The end-of-race replay of a PC track: without the staff credits (names, STAFF over the car), the times and driver kept
+            static std::vector<uint32_t> front_copy, text_copy;
+            front_copy.assign(l.front.data(), l.front.data() + SCREEN_W * SCREEN_H);
+            text_copy.assign(l.text_cells.data(), l.text_cells.data() + TextHD::ROW_TEXELS * TextHD::ROWS);
+            std::fill(front_copy.begin(), front_copy.begin() + 38 * 8 * SCREEN_W, 0u);
+            std::fill(text_copy.begin(), text_copy.begin() + 38 * TextHD::ROW_TEXELS, 0u);
+            renderer.set_text_cells(text_copy.data());
+            renderer.set_layers(l.back.data(), front_copy.data());
+                } else {
+            renderer.set_text_cells(l.text_cells.data());
+            renderer.set_layers(l.back.data(), l.front.data());
+        }
         shift_from = l.shift_from;
         shift_to = l.shift_to;
         shown = l.frame;
@@ -1857,10 +1935,14 @@ int main(int argc, char** argv) {
             }
             // SR2_DEBUG_JUMP=COURSE,CAR,GEARS: DEBUG's race chosen by itself once the game is ready behind the menu (testing)
             static const char* jump = getenv("SR2_DEBUG_JUMP");
+            static int jump_tick = 0;
+            if (jump && *jump && ++jump_tick % 2000 == 0)
+                printf("[jump] menu_open %d arcade_join %d arcade_entry %d boot_skip %d\n", int(g_menu_open), int(arcade_join), int(g_arcade_entry), int(g_boot_skip));
             if (jump && *jump && g_menu_open && !arcade_join && !g_arcade_entry && !g_boot_skip) {
-                int course = 0, car = 0, gears = 0;
-                sscanf(jump, "%d,%d,%d", &course, &car, &gears);
-                frontend.debug_choice = (course & 7) | (car & 7) << 4 | (gears & 1) << 8;   // (course 4: FOREST)
+                int course = 0, car = 0, gears = 0, pc = -1, pc_car = 0;
+                sscanf(jump, "%d,%d,%d,%d,%d", &course, &car, &gears, &pc, &pc_car);   // (a fourth: a PC track of tracks/, in its order; a fifth: an imported car, 1-based)
+                frontend.debug_pc_track = pc;
+                frontend.debug_choice = (course & 15) | (car & 7) << 4 | (gears & 1) << 8 | (pc_car & 0xFF) << 12;   // (course 4: FOREST)
                 frontend.request(Frontend::Action::StartDebug);
                 jump = nullptr;
                 // (SR2_AUTOQUIT=S here too: QUIT TO MAIN MENU S seconds into the practice, then PLAY again)
@@ -1916,6 +1998,16 @@ int main(int argc, char** argv) {
             for (int i : stats_take_new_achievements())   // (ARCADE ORIGINAL: counted, not shown)
                 if (!g_opt.arcade) toast.push(achievement_table()[size_t(i)].name, achievement_table()[size_t(i)].text);
             // The author's credit over the attract (seen with the menu off, --no-menu)
+            {   // the speed of a PC track's end-of-race replay, in the credit's place for a few seconds after a change
+                static unsigned seen;
+                const unsigned now = pc_replay_speed_stamp();
+                if (now != seen) seen = now, g_replay_speed_until = qpc_seconds() + 3.0;
+            }
+            if (rd32(0x22D624) == 3 && qpc_seconds() < g_replay_speed_until) {
+                wchar_t l1[64];
+                swprintf(l1, 64, L"REPLAY SPEED  x%g", pc_replay_speed());
+                toast.set_credit(l1, L", slower   . faster   (or - +, pad: LB / RB)", true);
+            } else
             toast.set_credit(L"PC port by snicolast", L"github.com/snicolast/SegaRally2Native",
                              g_in_attract && !g_menu_open && !g_boot_skip && !g_arcade_entry && !g_opt.arcade);
             RECT rc;
@@ -2003,6 +2095,8 @@ int main(int argc, char** argv) {
                 FrontendSettings& s = frontend.settings;
                 switch (a) {
                 case Frontend::Action::StartArcade:
+                    sr2_set_tenyear(-1);   // (a track of the PC version is raced from 10 YEAR CHAMPIONSHIP only)
+                    if (!getenv("SR2_PCCAR")) g_pc_car_choice = 0;   // (so are the imported cars: the arcade's own car otherwise)
                     if (!arcade_entered) arcade_join = 1;
                     // The menu stays until SELECT GAME is up behind it (the game
                     // runs there unseen, at full speed)
@@ -2017,6 +2111,8 @@ int main(int argc, char** argv) {
                     close_menu();
                     break;
                 case Frontend::Action::StartDebug:   // DEBUG: a practice race of a course with a car (runtime.cpp, debug_jump_frame)
+                    sr2_set_tenyear(frontend.debug_pc_track);   // (-1: a course of the arcade)
+                    if (!getenv("SR2_PCCAR")) g_pc_car_choice = frontend.debug_choice >= 0 ? (frontend.debug_choice >> 12) & 0xFF : 0;   // (the imported car chosen, 0 none)
                     g_debug_jump = frontend.debug_choice;
                     if (!arcade_entered) arcade_join = 1;
                     else if (!g_arcade_entry) run_unseen(3);   // at SELECT GAME: on from there; a game on: over, and on from SELECT GAME
@@ -2078,6 +2174,8 @@ int main(int argc, char** argv) {
                     break;
                 case Frontend::Action::SettingsChanged:
                     apply_settings(s);
+                    navi_voice_set(s.navigator == 2, float(s.volume) / 5.0f);   // (the PC tracks' navigator)
+                    pc_navi_voice(s.navigator);
                     save_settings(s);
                     if (g_opt.player) g_link.settings_changed();   // (a versus: the other copy reads them again)
                     break;
@@ -2178,10 +2276,12 @@ int main(int argc, char** argv) {
                 static double music_time = qpc_seconds();
                 if (!music_tried) {
                     music_tried = true;
-                    if (music.open())
-                        g_audio.set_extra([](void* m, float* out, size_t frames, int channels, int rate) {
-                            static_cast<MenuMusic*>(m)->mix(out, frames, channels, rate);
-                        }, &music);
+                    music.open();
+                    // (the menus' music, and the PC navigator's voice on the PC tracks, over the game's own sound)
+                    g_audio.set_extra([](void* m, float* out, size_t frames, int channels, int rate) {
+                        static_cast<MenuMusic*>(m)->mix(out, frames, channels, rate);
+                        navi_voice_mix(out, frames, channels, rate);
+                    }, &music);
                 }
                 double t = qpc_seconds();
                 music.update(frontend.active() && !frontend.over_game() && !frontend.splash() && !frontend.starting &&
@@ -2553,11 +2653,18 @@ int main(int argc, char** argv) {
         double scene_from = qpc_seconds(), scene_seconds = 0;   // 2D composition and 3D scene build here (CPU)
         const uint64_t shown_before = shown;
         // (shown = ~0: composed again here, as after a change of settings in the pause menu)
+        renderer.pc_prepare();   // the raced PC track's scenery, loaded between frames
         uint64_t compose_up_to = !follow ? (newest_2d != shown ? newest_2d : ~0ull)
                                          : shown == ~0ull && built ? built->vblank : ~0ull;
+        // (the preparation thread holds prep_mutex while it reads a game frame's
+        // scene, up to 60-70 ms as a stage starts and its textures come in:
+        // waiting for it here held the picture that long, "scene" in
+        // out/slow.log. Busy: composed on a later turn of this loop, the 2D
+        // layers shown an image longer meanwhile)
+        std::unique_lock<std::mutex> compose_lock(prep_mutex, std::defer_lock);
+        if (compose_up_to != ~0ull && !compose_lock.try_lock()) compose_up_to = ~0ull;
         if (compose_up_to != ~0ull) take_snapshot(compose_up_to, own_layers);
         if (compose_up_to != ~0ull && own_layers.frame != ~0ull) {
-            std::lock_guard<std::mutex> lock(prep_mutex);
             compose_2d(own_layers);
             if (!own_layers.sky_pictures.empty()) renderer.add_sky_pictures(own_layers.sky_pictures);
             if (!own_layers.overlays.empty()) renderer.add_overlays(own_layers.overlays);

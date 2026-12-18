@@ -96,6 +96,7 @@ void FrontendSettings::load(const char* path, const char* section) {
         else if (k == "button_prompts") button_prompts = v == "xbox" ? 1 : v == "playstation" ? 2 : 0;
         else if (k == "splash_screens") splash = on;
         else if (k == "menu_music") menu_music = on;
+        else if (k == "navigator") navigator = std::clamp(atoi(value), 0, 2);
         else if (k == "telemetry") telemetry = on;
         else if (k == "telemetry_port") telemetry_port = std::clamp(atoi(value), 1, 65535);
         else if (k == "telemetry_format") telemetry_format = v == "ogs-ts" || v == "ogs" ? 1 : 0;
@@ -115,11 +116,11 @@ std::string FrontendSettings::text(bool section) const {
     snprintf(buf, sizeof(buf), "fullscreen = %d\nvolume = %d\nmusic = %d\naa = %s\nhaze = %d\nbloom = %s\nao = %d\nsun = %d\nshadows = %d\nsoft_particles = %d\nhdr = %d\nsharpen = %d\nhd_hud = %d\n"
                "saturation = %d\ngamma = %.2f\nmotion = %s\nspeakers = %s\nrear_boost = %d\nsample_interpolation = %s\n"
                "vibration = %s\nray_tracing = %s\n"
-               "splash_screens = %d\nmenu_music = %d\n",
+               "splash_screens = %d\nmenu_music = %d\nnavigator = %d\n",
             display_mode != 0, volume, music, AA[std::clamp(aa, 0, 7)], haze, BLOOM[bloom], ao, sun, shadows, soft, hdr, sharpen, hd_hud, saturation,
             gamma / 100.0, smooth ? "smooth" : "original", SPEAKERS[speakers], rear_boost, cubic_samples ? "cubic" : "linear",
             BLOOM[vibration], RT_MODES[ray_tracing],
-            splash, menu_music);
+            splash, menu_music, navigator);
     out += buf;
     static const char* const MODES[3] = {"window", "borderless", "fullscreen"};
     std::string fps = max_fps < 0 ? "unlimited" : max_fps == 0 ? "monitor" : std::to_string(max_fps);

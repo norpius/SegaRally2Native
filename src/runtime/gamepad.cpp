@@ -1,6 +1,8 @@
 #include "gamepad.h"
 
 #include "bindings.h"
+#include "ppc_rt.h"
+#include "../video/pc_track.h"
 #include "wheel.h"
 #include "../ui/frontend_settings.h"   // pad_steer, pad_pedal
 
@@ -139,6 +141,11 @@ void Gamepads::poll(int rumble, bool focused, bool menu) {
         bool rt = SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > int(TRIGGER_DOWN * 32767);
         auto down = [&](SDL_GamepadButton b) { return now_down[b]; };
         auto pressed = [&](SDL_GamepadButton b) { return now_down[b] && !s.buttons[b]; };
+        // The end-of-race replay's speed on a PC track: the shoulder buttons (or the D-pad's left and right)
+        if (!menu && rd32(0x22D624) == 3) {
+            if (pressed(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) || pressed(SDL_GAMEPAD_BUTTON_DPAD_LEFT)) pc_replay_speed_step(-1);
+            if (pressed(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) || pressed(SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) pc_replay_speed_step(1);
+        }
         for (int b = 0; b < 32; b++)
             if (now_down[b]) held_mask |= pad_bit(b);
         if (lt) held_mask |= pad_bit(PAD_LT);

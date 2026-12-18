@@ -308,7 +308,13 @@ vec4 sample_texture(vec2 duv_dx, vec2 duv_dy) {
         if ((flags & MIRROR_V) != 0u) { float m = mod(u.y, 2.0); u.y = m > 1.0 ? 2.0 - m : m; }
         vec4 c = textureGrad(replacements[nonuniformEXT(replace & 0xFFFFu)], u, duv_dx, duv_dy);
         uint dirt = replace >> 16;   // the game's dirt over it (texture_pack.h): colour and amount
-        if (dirt != 0u) {
+        if ((flags & CAR_DIRT) != 0u) {   // an imported car: dust, mud, snow, 6 bits of amount each
+            uint amounts = uint(params.x + 0.5);
+            for (uint l = 0u; l < 3u; l++) {
+                float how = 0.92 * float((amounts >> (6u * l)) & 63u) / 63.0;
+                if (how > 0.0) c.rgb = mix(c.rgb, textureGrad(replacements[nonuniformEXT(dirt + l)], u, duv_dx, duv_dy).rgb, how);
+            }
+        } else if (dirt != 0u) {
             vec4 d = textureGrad(replacements[nonuniformEXT(dirt)], u, duv_dx, duv_dy);
             c.rgb = mix(c.rgb, d.rgb, d.a);
         }

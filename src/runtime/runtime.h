@@ -39,6 +39,8 @@ extern Eeprom93C46 g_eeprom;
 // Backup RAM (the records): save/backup.bin, loaded before the game thread
 // starts on a normal launch (app.cpp); backup_ram_save() at exit
 void backup_ram_load(const std::string& path);
+bool backup_ram_kept();          // a real game: save/backup.bin is read and written
+void backup_ram_hold(bool on);   // while on, the file is not written; off: the memory as it was
 void backup_ram_save();
 extern SoundBoard g_sound;
 extern AudioOut g_audio;

@@ -7,12 +7,14 @@
 
 // SELECT COURSE (practice) with a fifth card, FOREST (game_hooks.cpp)
 int sr2_cards();   // 4 as the arcade, 5 with FOREST
+void sr2_set_tenyear(int track);   // the PC track the next race is (-1: none, the arcade's); pc_track.h
 double sr2_card_radius(double angle, double radius);                  // how far out a card is drawn
 uint32_t sr2_card_model(uint32_t table, uint32_t offset, bool lit);   // card offset / 4 drawn
 uint32_t sr2_model_address(uint32_t ea, uint32_t model);              // its VROM address (FOREST's: a copy)
 // VROM words from here on are the port's own models (copies of the game's, the
 // FOREST card's), drawn with own pictures (R3DSceneBuilder::set_own_models)
 constexpr uint32_t SR2_OWN_VROM = 0xFF0000;
+constexpr uint32_t SR2_OWN2_VROM = 0xFF2000, SR2_OWN2_STEP = 0x1400;   // from here on: the PC tracks' cards, a block each
 uint32_t sr2_card_flag_load(uint32_t ea);                             // a card's flag (0x47D424 + 4 x card)
 void sr2_card_flag_store(uint32_t ea, uint32_t v);
 void sr2_card_flag_store_all(uint32_t ea, uint32_t v);                // the loops that set them all (four)
