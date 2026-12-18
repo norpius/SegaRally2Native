@@ -23,3 +23,10 @@ third_party/menu/
 
 # The ROM
 *.zip
+
+# Imported from the user's own copy of the 10 Year Championship: never committed
+/tracks/
+/cars/
+/res/navi/
+/tenyear_work/
+/tools/tenyear/python.txt
