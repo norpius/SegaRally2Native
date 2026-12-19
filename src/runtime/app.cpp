@@ -1966,7 +1966,7 @@ int main(int argc, char** argv) {
             g_opt.dust = s.dust;
             g_opt.object_distance = s.object_distance;   // the game thread's next frame (game_hooks.cpp)
             g_opt.sharpen = s.sharpen;
-            g_opt.speed_blur = s.speed_blur;
+            g_opt.speed_blur = SPEED_BLUR_STRENGTH[s.speed_blur];
             if (g_opt.classic_hud != !s.hd_hud) {
                 g_opt.classic_hud = !s.hd_hud;
                 shown = ~0ull;   // compose the 2D layer again even while the game stands still
@@ -2430,7 +2430,7 @@ int main(int argc, char** argv) {
             const float dt = float(std::min(now - last, 0.1));
             last = now;
             float t = 0;
-            if (g_opt.speed_blur && !g_menu_open && !g_in_attract && rd32(game_ram::SEQUENCE) == 1 &&
+            if (g_opt.speed_blur > 0 && !g_menu_open && !g_in_attract && rd32(game_ram::SEQUENCE) == 1 &&
                 rd32(game_ram::PHASE) == 1 && rd32(game_ram::SELECT_STEP) == 17) {
                 const uint32_t bits = rd32(game_ram::SPEED);   // the car's speed, m/s
                 float ms;
@@ -2439,7 +2439,7 @@ int main(int argc, char** argv) {
             }
             t = t * t * (3.0f - 2.0f * t);
             amount += (t - amount) * std::min(1.0f, dt / 0.4f);
-            renderer.set_speed_blur(g_opt.speed_blur ? amount : 0.0f);
+            renderer.set_speed_blur(g_opt.speed_blur * amount);
         }
         parts.input = qpc_seconds() - input_from;
         parts.vibration = g_vibration_seconds;

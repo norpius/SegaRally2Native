@@ -395,7 +395,7 @@ std::vector<Frontend::Item> Frontend::items() const {
                 {OPT_SAT, L"COLOR SATURATION", std::to_wstring(settings.saturation) + L"%",
                  L"How vivid the colours are (100% = original)"},
                 {OPT_GAMMA, L"GAMMA", gamma_text, L"Brightness of the mid-tones (1.00 = original)"},
-                {OPT_SPEED_BLUR, L"SPEED BLUR", on_off(settings.speed_blur),
+                {OPT_SPEED_BLUR, L"SPEED BLUR", BLOOM_LEVELS[settings.speed_blur],
                  L"Not in the original: the sides of the picture blur as the car goes faster"},
                 {OPT_SHARPEN, L"SHARPEN", on_off(settings.sharpen),
                  L"Brings back texture detail after the edge smoothing, without halos"},
@@ -701,7 +701,7 @@ void Frontend::activate(const Item& it, int dir) {
         push(Action::SettingsChanged);
         break;
     case OPT_SHARPEN: settings.sharpen = !settings.sharpen; push(Action::SettingsChanged); break;
-    case OPT_SPEED_BLUR: settings.speed_blur = !settings.speed_blur; push(Action::SettingsChanged); break;
+    case OPT_SPEED_BLUR: settings.speed_blur = (settings.speed_blur + dir + 4) % 4; push(Action::SettingsChanged); break;
     case OPT_HUD: settings.hd_hud = !settings.hd_hud; push(Action::SettingsChanged); break;
     case OPT_LIVERIES: settings.hd_liveries = !settings.hd_liveries; push(Action::SettingsChanged); break;
     case OPT_MOTION:
@@ -1347,7 +1347,7 @@ bool Frontend::first_value(Id id) {
     case OPT_SAT: s.saturation = 0; break;
     case OPT_GAMMA: s.gamma = 50; break;
     case OPT_SHARPEN: s.sharpen = true; break;
-    case OPT_SPEED_BLUR: s.speed_blur = false; break;
+    case OPT_SPEED_BLUR: s.speed_blur = 0; break;
     case OPT_HUD: s.hd_hud = true; break;
     case OPT_LIVERIES: s.hd_liveries = true; break;
     case OPT_VIBRATION: s.vibration = 0; break;

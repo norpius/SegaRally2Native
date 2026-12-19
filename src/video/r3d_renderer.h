@@ -87,8 +87,8 @@ public:
         cam_[0] = x, cam_[1] = y, cam_[2] = z, cam_[3] = 0.0f;
         cam_[4] = std::cos(yaw), cam_[5] = -std::sin(yaw), cam_[6] = std::cos(pitch), cam_[7] = std::sin(pitch);
     }
-    // SPEED BLUR (not in the original): the sides of the 3D picture blurred towards the middle, 0 none .. 1 full
-    void set_speed_blur(float amount) { speed_blur_ = amount < 0 ? 0.0f : amount > 1 ? 1.0f : amount; }
+    // SPEED BLUR (not in the original): the sides of the 3D picture blurred towards the middle, 0 none, HIGH 1.3
+    void set_speed_blur(float amount) { speed_blur_ = std::clamp(amount, 0.0f, 2.0f); }
     // Backdrop replacement pictures, and with every set_layers which one each
     // back layer pixel shows (TileGen::SKY_COORDS_W x SKY_COORDS_H BGRA texels)
     void add_sky_pictures(const std::vector<RgbaImage>& images);

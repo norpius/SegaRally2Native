@@ -65,10 +65,12 @@ float off_the_dial(vec2 p) {
 // car), growing towards the sides as the speed rises (pc.motion.y)
 vec4 speed_blur(vec2 p, vec4 s) {
     vec2 centre = vec2(0.5, 0.52);
-    float r = length((p - centre) * vec2(pc.motion.z, 1.0));
+    // (narrower than 16:9: the sides count as 16:9's, or at 4:3 there is almost nothing)
+    float narrow = max(16.0 / 9.0 / pc.motion.z, 1.0);
+    float r = length((p - centre) * vec2(pc.motion.z * narrow, 1.0));
     float k = smoothstep(0.3, 1.0, r) * pc.motion.y * off_the_dial(p);
     if (k <= 0.01) return s;
-    vec2 step_ = (centre - p) * k * 0.07;
+    vec2 step_ = (centre - p) * k * 0.07 * narrow;
     // (each pixel's taps start elsewhere: noise instead of ghost copies)
     float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     vec4 sum = s;
