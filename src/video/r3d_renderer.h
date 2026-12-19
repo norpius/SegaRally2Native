@@ -207,6 +207,18 @@ private:
     void upload_slot(VkDescriptorSet set, uint32_t binding, VkSampler sampler, uint32_t slot, int w, int h,
                      const std::vector<uint8_t>& rgba,
                      bool replace = false);   // replace: the slot's previous picture is freed
+    // upload_slot's steps, and a batch of pictures in one GPU submission (r3d_renderer.cpp)
+    struct SlotUpload {
+        Image img;
+        Buffer staging;
+        uint32_t mips = 1;
+    };
+    bool begin_slot(int w, int h, const std::vector<uint8_t>& rgba, SlotUpload& u);
+    void record_slot(VkCommandBuffer cmd, SlotUpload& u);
+    void finish_slot(VkDescriptorSet set, uint32_t binding, VkSampler sampler, uint32_t slot, SlotUpload& u,
+                     bool replace, bool idle);
+    void upload_slots(VkDescriptorSet set, uint32_t binding, VkSampler sampler, const std::vector<RgbaImage>& images,
+                      bool replace);
 
     // record(), pass by pass. Frame: what they all need; ComposePush: the
     // push constants of compose.frag (both defined in r3d_renderer.cpp)
