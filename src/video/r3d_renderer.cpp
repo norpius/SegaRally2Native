@@ -64,6 +64,8 @@ struct AtmosphereUniform {
     float car_probe[4];
     float car_box[48];
     float car_shadow[4];
+    float cam0[4];   // PHOTO MODE's free camera (r3d.vert)
+    float cam1[4];
 };
 
 // The cars, stands and poles are a few units big, so the map covers little
@@ -283,7 +285,6 @@ bool R3DRenderer::init(VkPresenter& vk, float supersample, int msaa, int aniso, 
     si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
     si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     si.anisotropyEnable = VK_TRUE;
-    cam_push_ok_ = props.limits.maxPushConstantsSize >= 160;
     si.maxAnisotropy = std::min(16.0f, props.limits.maxSamplerAnisotropy);
     si.maxLod = VK_LOD_CLAMP_NONE;
     vkCreateSampler(dev_, &si, nullptr, &replace_sampler_);
@@ -503,10 +504,8 @@ bool R3DRenderer::init(VkPresenter& vk, float supersample, int msaa, int aniso, 
     VkDescriptorSetLayout r3d_sets[2] = {r3d_set_layout_, r3d_aux_layout_};
     pli.setLayoutCount = 2;
     pli.pSetLayouts = r3d_sets;
-    // (FREE CAMERA's 32 bytes follow the block, for the vertex stage alone)
-    VkPushConstantRange prs[2] = {pr, {VK_SHADER_STAGE_VERTEX_BIT, 128, 32}};
-    pli.pushConstantRangeCount = cam_push_ok_ ? 2 : 1;
-    pli.pPushConstantRanges = prs;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &pr;
     vkCreatePipelineLayout(dev_, &pli, nullptr, &r3d_layout_);
     VkPushConstantRange cpr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ComposePush)};
     VkDescriptorSetLayout compose_sets[2] = {compose_set_layout_, compose_fx_layout_};
@@ -1466,6 +1465,8 @@ void R3DRenderer::update_atmosphere(const ScreenLayout& lay, uint32_t target_w, 
     u.car_shadow[1] = std::clamp(shade_keep[0], 0.0f, 1.0f);
     u.car_shadow[2] = std::clamp(shade_keep[1], 0.0f, 1.0f);
     u.car_shadow[3] = std::clamp(shade_keep[2], 0.0f, 1.0f);
+    memcpy(u.cam0, cam_, sizeof(u.cam0));
+    memcpy(u.cam1, cam_ + 4, sizeof(u.cam1));
     memcpy(atmosphere_uniform_.mapped, &u, sizeof(u));
 }
 
@@ -1926,6 +1927,10 @@ void R3DRenderer::record_world(const Frame& f) {
                     // Full-screen viewports are widened (wider horizontal field of
                     // view, same vertical one); smaller ones keep their 4:3 place
                     bool full = v.x <= 0.5f && v.w >= SCREEN_W - 0.5f;
+                    // PHOTO MODE: the free camera moves the picture, not the HUD's small 3D
+                    // viewports (the rev counter's needle), which go with the texts
+                    const bool free_view = cam_still_ && (full || v.world);
+                    if (cam_still_ && !free_view && cam_hide_small_) continue;
                     float vx = full ? 0.0f : v.x + lay.game_x0, vw = full ? lay.view_w : v.w;
                     // A small viewport of the HUD (the rev counter's needle)
                     // goes with its corner of the 2D HUD
@@ -1962,7 +1967,7 @@ void R3DRenderer::record_world(const Frame& f) {
                         pb[0] /= widen;
                         pb[8] /= widen;
                     }
-                    pc.proj[1] = pb[0], pc.proj[2] = pb[5], pc.proj[4] = pb[8], pc.proj[6] = pb[9], pc.proj[3] = 1.0f;
+                    pc.proj[1] = pb[0], pc.proj[2] = pb[5], pc.proj[4] = pb[8], pc.proj[6] = pb[9], pc.proj[3] = free_view ? 2.0f : cam_still_ ? 3.0f : 1.0f;   // (r3d.vert)
                     pc.sun[0] = v.sun[0];
                     pc.sun[1] = v.sun[1];
                     pc.sun[2] = v.sun[2];
@@ -2025,12 +2030,11 @@ void R3DRenderer::record_world(const Frame& f) {
                     }
                     vkCmdPushConstants(cmd, r3d_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                        sizeof(pc), &pc);
-                    if (cam_push_ok_) vkCmdPushConstants(cmd, r3d_layout_, VK_SHADER_STAGE_VERTEX_BIT, 128, 32, cam_);
                     if (pass == 0) {
                         vkCmdDraw(cmd, count, 1, v.opaque_first, 0);
                         // FREE CAMERA: what faced away from the game's camera is seen from the other side now
                         // (the scene leaves those out; the solid ones are kept apart, scene_->backs)
-                        if (cam_on_ && v.back_count && size_t(v.back_first) + v.back_count <= backs_uploaded_)
+                        if (cam_on_ && free_view && v.back_count && size_t(v.back_first) + v.back_count <= backs_uploaded_)
                             vkCmdDraw(cmd, v.back_count, 1, uint32_t(vcount + v.back_first), 0);
                         continue;
                     }

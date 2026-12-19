@@ -240,6 +240,7 @@ add_executable(SegaRally2 WIN32
     src/runtime/scene_record.cpp
     src/runtime/app_files.cpp
     src/runtime/app_input.cpp
+    src/runtime/photo_mode.cpp
     src/runtime/settings_bridge.cpp
     src/runtime/eeprom.cpp
     src/runtime/disk_writer.cpp
