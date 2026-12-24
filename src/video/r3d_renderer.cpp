@@ -812,6 +812,43 @@ bool R3DRenderer::create_pipelines() {
     return opaque_ && translucent_ && blob_ && trans_depth_ && shadow_ && compose_measure_ && compose_ && bloom_ && ao_pass_ && ao_apply_ && ao_apply_glow_ && alpha_taa_ && car_probe_pass_;
 }
 
+// The reflections' two pictures in the 3D pass, or their stand-ins while there are none
+void R3DRenderer::bind_mirror() {
+    const bool have = ssr_color_.view && ssr_depth_.view;
+    VkDescriptorImageInfo before[2] = {
+        {linear_, have ? ssr_color_.view : blank_color_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {nearest_, have ? ssr_depth_.view : blank_depth_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+    for (VkDescriptorSet set : {r3d_aux_set_, r3d_aux_opaque_set_})
+        for (uint32_t i = 0; i < 2; i++) {
+            VkWriteDescriptorSet dw{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            dw.dstSet = set;
+            dw.dstBinding = 3 + i;
+            dw.descriptorCount = 1;
+            dw.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            dw.pImageInfo = &before[i];
+            vkUpdateDescriptorSets(dev_, 1, &dw, 0, nullptr);
+        }
+}
+
+// The image before and its depth, for the reflections in screen space: some 16 bytes a
+// pixel, so made when something first gets wet and given back once all has been dry for a while
+void R3DRenderer::ensure_mirror(uint32_t w, uint32_t h) {
+    const bool on = mirror_on();
+    ssr_idle_ = on ? 0 : std::min(ssr_idle_ + 1, 600);
+    if (on ? ssr_color_.image || ssr_failed_ : !ssr_color_.image || ssr_idle_ < 600) return;
+    vkDeviceWaitIdle(dev_);   // (the image before may still be read)
+    ssr_have_ = false;
+    if (on) {
+        ssr_failed_ = !create_image(ssr_color_, w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
+                                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT) ||
+                      !create_image(ssr_depth_, w, h, DEPTH_STENCIL,
+                                    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+        ssr_depth_.barrier_aspect = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+    }
+    if (!on || ssr_failed_) destroy_image(ssr_color_), destroy_image(ssr_depth_);
+    bind_mirror();
+}
+
 // w, h: the 3D image as drawn; up_w, up_h: as DLSS hands it on (the same but with DLSS upscaling)
 void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t up_h) {
     if (color_.image && color_.w == w && color_.h == h && (!dlaa_out_.image || (dlaa_out_.w == up_w && dlaa_out_.h == up_h)))
@@ -826,14 +863,12 @@ void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t
     destroy_image(alpha_history_);
     destroy_image(ssr_color_);
     destroy_image(ssr_depth_);
-    ssr_have_ = false;
+    ssr_have_ = ssr_failed_ = false;
     for (Image* img : {&glow_, &glow_ms_, &bloom_a_, &bloom_b_, &bloom_c_, &depth_resolved_, &ao_, &diff_a_, &diff_b_})
         destroy_image(*img);
     create_image(color_, w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                  VK_IMAGE_ASPECT_COLOR_BIT);
-    create_image(ssr_color_, w, h, VK_FORMAT_R16G16B16A16_SFLOAT,
-                 VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     VkImageViewCreateInfo avi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     avi.image = color_.image;
     avi.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -855,12 +890,9 @@ void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t
                  VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                      VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                  VK_IMAGE_ASPECT_DEPTH_BIT);
-    create_image(ssr_depth_, w, h, DEPTH_STENCIL,
-                 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                 VK_IMAGE_ASPECT_DEPTH_BIT);
     // With a stencil (the cars' patch, blob_): the views above read the depth,
     // these draw into both; layout changes cover both aspects
-    for (Image* img : {&depth_, &depth_resolved_, &ssr_depth_}) {
+    for (Image* img : {&depth_, &depth_resolved_}) {
         VkImageViewCreateInfo dvi{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
         dvi.image = img->image;
         dvi.viewType = VK_IMAGE_VIEW_TYPE_2D;
@@ -898,16 +930,7 @@ void R3DRenderer::ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t
         dw.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         dw.pImageInfo = &src[0];
         vkUpdateDescriptorSets(dev_, 1, &dw, 0, nullptr);
-        VkDescriptorImageInfo before[2] = {
-            {linear_, ssr_color_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-            {nearest_, ssr_depth_.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
-        for (VkDescriptorSet set : {r3d_aux_set_, r3d_aux_opaque_set_})
-            for (uint32_t i = 0; i < 2; i++) {
-                dw.dstSet = set;
-                dw.dstBinding = 3 + i;
-                dw.pImageInfo = &before[i];
-                vkUpdateDescriptorSets(dev_, 1, &dw, 0, nullptr);
-            }
+        bind_mirror();   // (the stand-ins again)
     }
     if (dlaa) {
         create_image(motion_, w, h, VK_FORMAT_R16G16_SFLOAT,
@@ -1903,7 +1926,7 @@ void R3DRenderer::record_world(const Frame& f) {
     // 3D pass
     bool msaa = samples_ != VK_SAMPLE_COUNT_1_BIT;
     {   // RAIN, reflections on what is wet: the image before and its world depth, kept for this one
-        const bool keep = mirror_on() && ssr_have_;
+        const bool keep = mirror_on() && ssr_have_ && ssr_color_.image;
         if (keep) {
             auto copy_over = [&](Image& from, Image& to, VkImageAspectFlags aspect) {
                 transition(cmd, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, aspect);
@@ -1918,8 +1941,10 @@ void R3DRenderer::record_world(const Frame& f) {
             copy_over(color_, ssr_color_, VK_IMAGE_ASPECT_COLOR_BIT);
             copy_over(depth_resolved_, ssr_depth_, VK_IMAGE_ASPECT_DEPTH_BIT);
         }
-        transition(cmd, ssr_color_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        transition(cmd, ssr_depth_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT);
+        if (ssr_color_.image) {
+            transition(cmd, ssr_color_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            transition(cmd, ssr_depth_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_DEPTH_BIT);
+        }
         float values[12] = {keep ? 1.0f : 0.0f, 0, 0, 0};
         memcpy(values + 4, ssr_lens_, sizeof(ssr_lens_));
         memcpy(values + 8, ssr_rect_, sizeof(ssr_rect_));
@@ -2592,6 +2617,7 @@ void R3DRenderer::record(VkCommandBuffer cmd, VkImageView target, VkExtent2D ext
         }
     }
     ensure_targets(f.full_w, f.full_h, f.up_w, f.up_h);
+    ensure_mirror(f.full_w, f.full_h);
     // Dynamic resolution: this image drawn in the top left part of the
     // targets. (The height from the width's share: the same shape, for the
     // passes that take one share for both)

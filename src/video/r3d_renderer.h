@@ -229,6 +229,8 @@ private:
     void update_atmosphere(const ScreenLayout& lay, uint32_t target_w, uint32_t target_h);
     bool back_layer_extended() const;
     void ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t up_h);
+    void ensure_mirror(uint32_t w, uint32_t h);
+    void bind_mirror();
     std::vector<FailedPicture> failed_;
     // false: it did not fit, the slot shows a blank picture
     bool upload_slot(VkDescriptorSet set, uint32_t binding, VkSampler sampler, uint32_t slot, int w, int h,
@@ -282,7 +284,9 @@ private:
     // with the lens and the place its world was drawn with
     bool ssr_have_ = false;
     bool mirror_on() const { return scene_ && scene_->rain[1] > 0; }   // (only while the ground is wet)
-    Image ssr_color_, ssr_depth_;
+    Image ssr_color_, ssr_depth_;   // (only once something is wet: ensure_mirror)
+    int ssr_idle_ = 0;              // images since anything last was
+    bool ssr_failed_ = false;       // no memory for them at this size
     float ssr_lens_[4] = {}, ssr_rect_[4] = {};
     Image glow_, glow_ms_;      // bloom source written by the 3D pass (glow_ms_: MSAA, resolved into glow_)
     Image bloom_a_, bloom_b_, bloom_c_;   // bloom at a quarter of the size: reduced and blurred (wide in bloom_a_, tight in bloom_c_)

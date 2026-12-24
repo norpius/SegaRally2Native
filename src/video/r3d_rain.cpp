@@ -519,6 +519,7 @@ bool r3d_sr2_take_thunder(R3DThunder& out) {
 void r3d_sr2_rain(R3DScene& out, const std::vector<std::vector<R3DInstance>>& instances) {
     std::fill(std::begin(out.rain), std::end(out.rain), 0.0f);
     std::fill(std::begin(out.storm), std::end(out.storm), 0.0f);
+    std::fill(std::begin(out.bolt), std::end(out.bolt), 0.0f);   // (the scenes are used again: a lightning's glow would stay)
     for (auto& cars : out.wet_car) std::fill(std::begin(cars), std::end(cars), 0.0f);
     if (!g_enhanced) {
         reset();
@@ -531,9 +532,6 @@ void r3d_sr2_rain(R3DScene& out, const std::vector<std::vector<R3DInstance>>& in
     // SR2_RAIN=0..1[,S]: debugging aid, raining this hard whatever the game does, a near lightning every S seconds
     static const char* force = getenv("SR2_RAIN");
     static const float every = force && strchr(force, ',') ? float(atof(strchr(force, ',') + 1)) : 0.0f;
-    // SR2_RAINLOG=FILE: debugging aid, the game's drops and what is made of them
-    static FILE* log = getenv("SR2_RAINLOG") ? fopen(getenv("SR2_RAINLOG"), "w") : nullptr;
-    if (log && out.frame % 30 == 0) fprintf(log, "%llu copies %d storm %.1f rain %.2f wet %.2f\n", (unsigned long long)out.frame, copies, g_storm_age, g_rain, g_wet), fflush(log);
     if (force) copies = int(atof(force) * FULL_COPIES + 0.5);
 
     int world = -1;

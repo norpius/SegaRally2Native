@@ -385,9 +385,11 @@ std::vector<Frontend::Item> Frontend::items() const {
                  !rt_available ? L"Needs a graphics card with ray tracing (NVIDIA RTX 20, AMD RX 6000 or newer)"
                                : GI_HINTS[settings.gi ? 1 : 0],
                  rt_available},
-                {OPT_RAIN, L"RAIN (FOREST)", settings.rain ? L"ENHANCED" : L"ORIGINAL",
-                 settings.rain ? L"A storm that builds up: dark clouds, rain, puddles, lightning and thunder, and drops on the glass in the driver's view"
-                               : L"The game's own few drops"},
+                {OPT_RAIN, L"RAIN (FOREST)", settings.rain && !versus ? L"ENHANCED" : L"ORIGINAL",
+                 versus ? L"The game's own few drops (ENHANCED is not for 2 PLAYERS: each half would have a storm of its own)"
+                 : settings.rain ? L"A storm that builds up: dark clouds, rain, puddles, lightning and thunder, and drops on the glass in the driver's view"
+                               : L"The game's own few drops",
+                 !versus},
                 {OPT_DUST, L"DUST", settings.dust ? L"ENHANCED" : L"ORIGINAL",
                  settings.dust ? L"Clouds of dust that billow and hang over the road, and stones thrown up by the wheels"
                                : L"The arcade's own flat fans of dust behind the wheels"},

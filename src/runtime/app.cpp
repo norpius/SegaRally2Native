@@ -382,7 +382,7 @@ static void apply_picture_options(R3DRenderer& renderer, const Options& o) {
     renderer.set_reflections(o.reflections);
     renderer.set_global_illumination(o.gi);
     r3d_set_sr2_dust(o.dust);
-    r3d_set_sr2_rain(o.rain);
+    r3d_set_sr2_rain(o.rain && !o.player);   // (a versus is two programs: each would have a storm of its own)
     renderer.set_sharpen(o.sharpen ? 0.5f : 0.0f);
 }
 
@@ -1984,7 +1984,8 @@ int main(int argc, char** argv) {
             g_opt.object_distance = s.object_distance;   // the game thread's next frame (game_hooks.cpp)
             g_opt.sharpen = s.sharpen;
             g_opt.speed_blur = SPEED_BLUR_STRENGTH[s.speed_blur];
-            r3d_set_sr2_rain(g_opt.rain = s.rain);
+            g_opt.rain = s.rain;
+            r3d_set_sr2_rain(s.rain && !g_opt.player);
             if (g_opt.classic_hud != !s.hd_hud) {
                 g_opt.classic_hud = !s.hd_hud;
                 shown = ~0ull;   // compose the 2D layer again even while the game stands still

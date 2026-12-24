@@ -73,7 +73,7 @@ int main() {
         CHECK(b.display_mode == 2 && b.res_w == 2560 && b.res_h == 1440 && b.max_fps == 144 && b.vsync == 2);
         CHECK(b.aa == 4 && b.dlss_model == 2 && b.bloom == 3 && b.ray_tracing == 1 && b.object_distance == 150);
         CHECK(b.speed_blur == 3);
-        CHECK(!b.rain);
+        CHECK(!b.rain && a.text().find("\nrain = original\n") != std::string::npos);
         CHECK(b.difficulty == 3 && b.aspect == 2 && b.hud_43 && b.gamma == 130 && b.telemetry_port == 5555);
         CHECK(b.button_prompts == 2 && b.sync_monitor);
         CHECK(b.stick_dead == 10 && b.steer_sens == 70 && b.trigger_dead == 5 && b.trigger_sens == 130);
