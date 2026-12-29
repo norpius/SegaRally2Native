@@ -201,6 +201,7 @@ add_library(sr2_video STATIC
     src/video/sky_pack.cpp
     src/video/text_hd.cpp
     src/video/image_io.cpp
+    src/video/picture_reader.cpp
     src/video/vk_presenter.cpp
     src/video/wait_picture.cpp
     src/video/ui_overlay.cpp
@@ -361,13 +362,14 @@ if(LW_TESTS)
     add_executable(jtag_test tests/jtag_test.cpp src/runtime/jtag.cpp)
     add_executable(link_board_test tests/link_board_test.cpp src/runtime/link_board.cpp)
     add_executable(r3d_state_test tests/r3d_state_test.cpp)
+    add_executable(shadow_samples_test tests/shadow_samples_test.cpp)
     add_executable(menu_music_test tests/menu_music_test.cpp src/ui/menu_music.cpp src/audio/audio_stream.cpp)
     target_include_directories(menu_music_test PRIVATE third_party/minimp3)
     add_executable(achievements_csv_test tests/achievements_csv_test.cpp src/runtime/achievements_csv.cpp src/runtime/disk_writer.cpp)
     target_include_directories(achievements_csv_test PRIVATE ${ICONS_DIR})
     add_executable(disk_writer_test tests/disk_writer_test.cpp src/runtime/disk_writer.cpp)
     # HD HUD pictures: more different ones in a session than GPU slots
-    add_executable(pack2d_test tests/pack2d_test.cpp src/video/pack2d.cpp src/video/image_io.cpp)
+    add_executable(pack2d_test tests/pack2d_test.cpp src/video/pack2d.cpp src/video/picture_reader.cpp src/video/image_io.cpp)
     target_link_libraries(pack2d_test PRIVATE ole32 windowscodecs)
     # HD liveries read by a thread of their own
     add_executable(texture_pack_test tests/texture_pack_test.cpp src/video/texture_pack.cpp src/video/image_io.cpp
@@ -378,7 +380,7 @@ if(LW_TESTS)
     add_executable(ffb_model_test tests/ffb_model_test.cpp src/runtime/ffb_model.cpp src/runtime/inputs.cpp)
     # save/settings.ini and the command-line options it becomes
     add_executable(settings_test tests/settings_test.cpp src/ui/frontend_settings.cpp src/runtime/settings_bridge.cpp)
-    set(LW_TEST_TARGETS tilegen_test fnv_test options_test audio_stream_test rom_zip_test jtag_test r3d_state_test
+    set(LW_TEST_TARGETS tilegen_test fnv_test options_test audio_stream_test rom_zip_test jtag_test r3d_state_test shadow_samples_test
         menu_music_test achievements_csv_test disk_writer_test pack2d_test texture_pack_test telemetry_test settings_test
         ffb_model_test link_board_test)
     foreach(t ${LW_TEST_TARGETS})
@@ -396,6 +398,7 @@ if(LW_TESTS)
     add_test(NAME jtag COMMAND jtag_test)
     add_test(NAME link_board COMMAND link_board_test)
     add_test(NAME r3d_state COMMAND r3d_state_test)
+    add_test(NAME shadow_samples COMMAND shadow_samples_test)
     add_test(NAME menu_music COMMAND menu_music_test)
     add_test(NAME achievements_csv COMMAND achievements_csv_test)
     add_test(NAME disk_writer COMMAND disk_writer_test)

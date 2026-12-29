@@ -19,6 +19,7 @@
 #include "r3d_raytrace.h"
 #include "r3d_scene.h"
 #include "pack2d.h"
+#include "shadow_samples.h"
 #include "sky_pack.h"
 #include "text_hd.h"
 #include "texture_pack.h"
@@ -153,11 +154,15 @@ public:
     std::string worst_gpu_frame();
     // Contrast adaptive sharpening of the 3D image: 0 = off, 1 = strongest
     void set_sharpen(float amount) { sharpen_ = amount; }
+    // HEAT SHIMMER (not in the original): the far ground wavers, on the desert courses
+    void set_heat_shimmer(bool on) { heat_ = on ? 1.0f : 0.0f; }
+    void set_desert(bool desert) { desert_ = desert; }
     // FXAA over the finished 3D image (compose.frag): cheap edge smoothing for cards without DLAA
     void set_fxaa(bool on) { fxaa_ = on; }
     bool fxaa() const { return fxaa_ && !dlaa_.ready(); }
     // Sun shadows (not in the original): the game world casts shadows along
     // the game's own light direction; 0 = off, 1 = default strength
+    void set_adaptive_shadows(bool on) { adaptive_shadows_ = on; }
     void set_shadows(float strength) { shadow_strength_ = strength; }
     // Ray tracing (not in the original): 1 = the sun shadows are traced
     // through the game world instead of read from a shadow map, 2 = the
@@ -226,7 +231,7 @@ private:
     };
     VkPipeline make_pipeline(const PipelineDesc& d);
     void bind_scene_image(VkImageView view, VkImageView alpha);
-    void update_atmosphere(const ScreenLayout& lay, uint32_t target_w, uint32_t target_h);
+    void update_atmosphere(const ScreenLayout& lay, uint32_t target_w, uint32_t target_h, float drawn);
     bool back_layer_extended() const;
     void ensure_targets(uint32_t w, uint32_t h, uint32_t up_w, uint32_t up_h);
     void ensure_mirror(uint32_t w, uint32_t h);
@@ -298,8 +303,12 @@ private:
     bool sun_ = false;
     bool reflections_ = true;
     float sharpen_ = 0;
+    float heat_ = 0;
+    bool desert_ = false;
     bool fxaa_ = false;
     Image shadow_map_;                 // depth seen from the sun
+    bool adaptive_shadows_ = false;
+    ShadowSamples shadow_samples_;
     float shadow_strength_ = 0;
     float shadow_matrix_[16] = {};     // view space -> shadow map, this frame
     float shadow_up_[3] = {}, shadow_height_ = 0;   // world up in view space, camera height above the ground

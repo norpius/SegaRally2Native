@@ -60,6 +60,7 @@ layout(set = ATMOSPHERE_SET, binding = ATMOSPHERE_BINDING) uniform Atmosphere {
     // the wet cars, three each: [0] where the bodywork is (view space; w 1: there is one), [1] its x axis, [2] its y axis
     vec4 wet_car[12];
     vec4 lens;       // x: how much of the drops on the glass shows (0: none), in the driver's view (compose.frag)
+    vec4 heat;   // HEAT SHIMMER (compose.frag): x its strength (0 = off), y the part of the 3D targets drawn
 } atm;
 const int CAR_PROBE_CARS = 4, CAR_PROBES = 3;   // (R3DRenderer::CAR_PROBE_CARS, CAR_PROBES)
 

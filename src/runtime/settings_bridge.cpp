@@ -35,6 +35,7 @@ void options_from_settings(Options& o, const FrontendSettings& ini) {
     o.sharpen = ini.sharpen;
     o.speed_blur = SPEED_BLUR_STRENGTH[ini.speed_blur];
     o.rain = ini.rain;
+    o.heat_shimmer = ini.heat_shimmer;
     o.classic_hud = !ini.hd_hud;
     o.classic_liveries = !ini.hd_liveries;
     o.arcade = ini.experience == 1;
@@ -87,6 +88,7 @@ void settings_from_options(FrontendSettings& s, const Options& o) {
     s.sharpen = o.sharpen;
     s.rain = o.rain;
     s.speed_blur = o.speed_blur <= 0 ? 0 : o.speed_blur < 0.6f ? 1 : o.speed_blur < 1.0f ? 2 : 3;
+    s.heat_shimmer = o.heat_shimmer;
     s.hd_hud = !o.classic_hud;
     s.hd_liveries = !o.classic_liveries;
     if (o.difficulty >= 0) s.difficulty = o.difficulty;

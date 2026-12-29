@@ -69,6 +69,7 @@ struct Options {
     bool sharpen = true;             // --no-sharpen: no sharpening of the 3D image
     bool rain = true;                // --classic-rain: the game's own drops on FOREST
     float speed_blur = 0;            // SPEED BLUR: how much the sides of the picture blur at speed (0 = off)
+    bool heat_shimmer = false;       // HEAT SHIMMER: the far ground of the desert courses wavers
     bool soft = true;                // --no-soft: hard edges where translucent effects meet geometry
     bool shadows = true;             // --no-shadows: no sun shadows
     bool car_probes = true;          // --no-car-probes: the cars do not darken in the shade (CAR LIGHT PROBES off)

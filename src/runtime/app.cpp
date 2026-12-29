@@ -384,6 +384,7 @@ static void apply_picture_options(R3DRenderer& renderer, const Options& o) {
     r3d_set_sr2_dust(o.dust);
     r3d_set_sr2_rain(o.rain && !o.player);   // (a versus is two programs: each would have a storm of its own)
     renderer.set_sharpen(o.sharpen ? 0.5f : 0.0f);
+    renderer.set_heat_shimmer(o.heat_shimmer);
 }
 
 // ---- The curtain over a restart ----
@@ -1013,6 +1014,8 @@ int main(int argc, char** argv) {
     boot_log("livery list");
 
     R3DRenderer renderer;
+    // Keep snapshot comparisons deterministic.
+    renderer.set_adaptive_shadows(g_opt.replay.empty() && !g_opt.shot_frame);
     if (!renderer.init(presenter, g_opt.supersample, g_opt.msaa, g_opt.aniso, g_opt.dlaa, g_opt.dlss, g_opt.dlss_model)) {
         fprintf(stderr, "Could not start the 3D renderer\n");
         MessageBoxA(nullptr,
@@ -1073,6 +1076,15 @@ int main(int argc, char** argv) {
     static_assert(SkyPack::LAST_SLOT == Pack2D::MAX_SLOTS - 1, "the backdrops take the last slots");
     SkyPack sky;   // sky and other backdrops below the 3D image
     sky.init("textures/sky", g_opt.dump_textures ? "out/sky" : "");
+    // Read while the shaders compile and the menu is up, not in the race; with HD HUD on (or
+    // once it is turned on, compose_2d). A replayed snapshot waits for them, the same every time
+    auto read_2d_ahead = [&] {
+        if (!g_opt.replay.empty()) return;
+        pack2d.load_in_background();
+        pack2d_back.load_in_background();
+    };
+    if (!g_opt.classic_hud) read_2d_ahead();
+    if (g_opt.replay.empty()) sky.load_in_background();
     // Interpolation of the back layers (the sky): where each row's picture was
     // in the last two 2D frames composed, and the vblanks of the 2D frames
     // whose scroll is in sky_coords (the shift applies while the 3D goes
@@ -1353,6 +1365,7 @@ int main(int argc, char** argv) {
         // vector text and no 2D replacements (the race HUD's dials, gear box,
         // co-driver signs and countdown)
         const bool hd_hud = !g_opt.classic_hud;
+        if (hd_hud) read_2d_ahead();
         const TextHD* hd_text = hd_hud ? &text : nullptr;
         if (!hd_text) std::fill(out.text_cells.begin(), out.text_cells.end(), 0u);
         bool capture = capture_2d.exchange(false);
@@ -1986,6 +1999,8 @@ int main(int argc, char** argv) {
             g_opt.speed_blur = SPEED_BLUR_STRENGTH[s.speed_blur];
             g_opt.rain = s.rain;
             r3d_set_sr2_rain(s.rain && !g_opt.player);
+            g_opt.heat_shimmer = s.heat_shimmer;
+            renderer.set_heat_shimmer(s.heat_shimmer);
             if (g_opt.classic_hud != !s.hd_hud) {
                 g_opt.classic_hud = !s.hd_hud;
                 shown = ~0ull;   // compose the 2D layer again even while the game stands still
@@ -2700,6 +2715,10 @@ int main(int argc, char** argv) {
             scene_seconds += qpc_seconds() - scene_from;
             built = next_state;
             renderer.set_scene(scene);
+            {   // the desert courses (HEAT SHIMMER): the round is the course id + 6 x the kind
+                const uint32_t round = rd32(game_ram::G_ROUND);
+                renderer.set_desert(round % 6 == 0 || round % 6 == 3);
+            }
             // Debugging aid: LW_SPOTLOG=path writes the world viewport's spotlight every game frame
             static FILE* spot_log = getenv("LW_SPOTLOG") ? fopen(getenv("LW_SPOTLOG"), "w") : nullptr;
             if (spot_log) {
